@@ -140,7 +140,7 @@ export default function Compress() {
         ]
       );
     } catch {
-      Alert.alert('Could not save', 'Smart Cleaner needs permission to add photos to your library.');
+      Alert.alert('Could not save', 'Keep or Toss needs permission to add photos to your library.');
     } finally {
       setSaving(false);
     }

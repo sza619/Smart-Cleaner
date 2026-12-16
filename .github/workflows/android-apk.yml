@@ -1,0 +1,77 @@
+name: Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/stoic-curie-4opo45]
+    paths-ignore: ['**.md']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check
+        run: |
+          npx tsc --noEmit
+          npx jest --ci
+
+      - name: Generate native Android project
+        run: npx expo prebuild --platform android --no-install
+        env:
+          CI: 1
+
+      # The release build is signed with the debug key from the template: fine for
+      # installing directly on a phone, not for the Play Store (use EAS for that).
+      # arm64 only keeps the APK small; it covers practically every phone from the last 7+ years.
+      - name: Build release APK
+        working-directory: android
+        run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
+
+      - name: Rename APK
+        run: |
+          SHA=$(git rev-parse --short HEAD)
+          cp android/app/build/outputs/apk/release/app-release.apk "KeepOrToss-${SHA}.apk"
+          echo "APK=KeepOrToss-${SHA}.apk" >> "$GITHUB_ENV"
+          echo "SHA=${SHA}" >> "$GITHUB_ENV"
+          ls -la "KeepOrToss-${SHA}.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: keep-or-toss-apk
+          path: ${{ env.APK }}
+
+      - name: Publish as a pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="apk-${{ github.run_number }}-${SHA}"
+          gh release create "$TAG" "$APK" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "Keep or Toss test build #${{ github.run_number }}" \
+            --notes "Test APK built from ${SHA}. Install on Android: open this page on your phone, tap the .apk, allow installs from your browser when asked."

@@ -56,7 +56,7 @@ export function Onboarding() {
           />
           <T variant="caption" color={c.muted} style={{ textAlign: 'center' }}>
             {denied
-              ? 'Photo access is turned off. Enable it for Smart Cleaner in Settings, then come back.'
+              ? 'Photo access is turned off. Enable it for Keep or Toss in Settings, then come back.'
               : 'Everything stays on your phone. Nothing is uploaded, and nothing is deleted without your confirmation.'}
           </T>
         </View>
@@ -80,7 +80,7 @@ export function Onboarding() {
           Free up space.{'\n'}Make it a game.
         </T>
         <T variant="body" color={c.textSec} style={{ marginTop: 4 }}>
-          Smart Cleaner turns sorting your camera roll into quick, satisfying sessions.
+          Keep or Toss turns sorting your camera roll into quick, satisfying sessions.
         </T>
       </View>
       <View style={{ marginTop: 32, gap: 18 }}>

@@ -1,8 +1,8 @@
 {
   "expo": {
-    "name": "Smart Cleaner",
-    "slug": "smart-cleaner",
-    "scheme": "smartcleaner",
+    "name": "Keep or Toss",
+    "slug": "keep-or-toss",
+    "scheme": "keeportoss",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -10,13 +10,13 @@
     "backgroundColor": "#0A0A10",
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "com.sza619.smartcleaner",
+      "bundleIdentifier": "com.sza619.keeportoss",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
       }
     },
     "android": {
-      "package": "com.sza619.smartcleaner",
+      "package": "com.sza619.keeportoss",
       "adaptiveIcon": {
         "backgroundColor": "#0A0A10",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -36,8 +36,8 @@
       [
         "expo-media-library",
         {
-          "photosPermission": "Smart Cleaner needs access to your photos and videos so you can review them and free up space. Nothing leaves your device.",
-          "savePhotosPermission": "Smart Cleaner saves compressed copies of your photos to your library.",
+          "photosPermission": "Keep or Toss needs access to your photos and videos so you can review them and free up space. Nothing leaves your device.",
+          "savePhotosPermission": "Keep or Toss saves compressed copies of your photos to your library.",
           "isAccessMediaLocationEnabled": false,
           "granularPermissions": [
             "photo",

@@ -1,4 +1,4 @@
-# Smart Cleaner
+# Keep or Toss
 
 A gamified photo and video cleaner for iOS and Android, built with Expo. Swipe through your camera roll month by month (right to keep, left to delete, up to favorite), clear duplicates, similar shots, old screenshots and large videos, and earn XP, streaks and badges while you free up space.
 
@@ -54,7 +54,7 @@ npx eas-cli@latest build --platform ios --profile production       # .ipa for Ap
 npx eas-cli@latest submit --platform android|ios
 ```
 
-Bundle ID and package name are `com.sza619.smartcleaner`. Change them in `app.json` before the first store upload if you want a different one.
+Bundle ID and package name are `com.sza619.keeportoss`. Change them in `app.json` before the first store upload if you want a different one.
 
 ## Notes
 

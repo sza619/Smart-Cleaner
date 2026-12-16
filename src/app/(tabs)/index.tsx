@@ -65,7 +65,7 @@ export default function Home() {
           <T variant="small" color={c.muted}>
             {greeting()}
           </T>
-          <T variant="title">Smart Cleaner</T>
+          <T variant="title">Keep or Toss</T>
         </View>
         <Row gap={8}>
           <View
@@ -90,7 +90,7 @@ export default function Home() {
         >
           <Icon name="info" size={20} color={c.blue} />
           <T variant="small" color={c.text} style={{ flex: 1 }}>
-            Smart Cleaner can only see the photos you selected. Tap to choose more.
+            Keep or Toss can only see the photos you selected. Tap to choose more.
           </T>
           <Icon name="chevron" size={18} color={c.muted} />
         </Pressable>

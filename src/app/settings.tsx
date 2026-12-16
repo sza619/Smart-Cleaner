@@ -168,7 +168,7 @@ export default function Settings() {
             <T variant="bodyStrong">Private by design</T>
           </View>
           <T variant="small" color={c.textSec}>
-            Smart Cleaner works entirely on your phone. Photos are never uploaded, and nothing is deleted until you empty the trash and confirm.
+            Keep or Toss works entirely on your phone. Photos are never uploaded, and nothing is deleted until you empty the trash and confirm.
           </T>
         </Card>
       </Section>
