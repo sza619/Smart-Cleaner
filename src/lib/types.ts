@@ -49,6 +49,10 @@ export type Settings = {
   videoMuted: boolean;
   /** Chosen sort order per tool screen. */
   sorts: Record<string, SortKey>;
+  /** The user opted in to the Apps tool (Android). */
+  appsOptIn: boolean;
+  /** The user opted in to the Files tool (Android). */
+  filesOptIn: boolean;
 };
 
 export type Stats = {

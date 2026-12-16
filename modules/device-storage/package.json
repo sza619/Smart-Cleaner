@@ -1,0 +1,6 @@
+{
+  "name": "device-storage",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Android-only: installed apps (sizes, last used, uninstall) and file cleanup for Keep or Toss."
+}

@@ -3,14 +3,14 @@ import { Alert } from 'react-native';
 
 import { useHaptics } from '@/components/ui';
 import { formatBytes, formatCount } from './format';
-import { useStore } from './store';
+import { useActions } from './store';
 
 /**
  * Confirms with the user, then deletes the given trash items (or the whole trash).
  * The OS shows its own confirmation as well on iOS and Android 11+.
  */
 export function useEmptyTrash() {
-  const { emptyTrash } = useStore();
+  const { emptyTrash } = useActions();
   const haptic = useHaptics();
   const [busy, setBusy] = useState(false);
   const [freed, setFreed] = useState<number | null>(null);

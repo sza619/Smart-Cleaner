@@ -124,6 +124,46 @@ describe('app smoke test', () => {
     expect(realErrors(spy)).toEqual([]);
   }, 30000);
 
+  test('every tool screen opens without errors', async () => {
+    const spy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const screens: [string, RegExp][] = [
+      ['/review/blurry', /Blurry photos/],
+      ['/review/accidental', /Accidental shots/],
+      ['/review/biggest', /Biggest files/],
+      ['/review/chat', /Chat app media/],
+      ['/review/downloads', /Downloaded media/],
+      ['/review/recordings', /Screen recordings/],
+      ['/review/oldVideos', /Old videos/],
+      ['/review/screenshots', /Screenshots/],
+      ['/compress', /Compress photos/],
+      ['/trash', /Trash/],
+      ['/apps', /Apps/],
+      ['/files', /Files/],
+    ];
+    for (const [url, text] of screens) {
+      await renderRouter(APP, { initialUrl: url });
+      await waitFor(() => expect(screen.getAllByText(text).length).toBeGreaterThan(0), { timeout: 8000 });
+      await act(async () => {
+        screen.unmount();
+      });
+    }
+    spy.mockRestore();
+    expect(realErrors(spy)).toEqual([]);
+  }, 60000);
+
+  test('biggest files can be sorted and selected', async () => {
+    await renderRouter(APP, { initialUrl: '/review/biggest' });
+    await waitFor(() => expect(screen.getByLabelText('Sort by Newest')).toBeTruthy(), { timeout: 8000 });
+    await act(async () => {
+      fireEvent.press(screen.getByLabelText('Sort by Newest'));
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByText('Select all'));
+    });
+    await waitFor(() => expect(screen.getByText(/Move \d+ to trash/)).toBeTruthy());
+    screen.unmount();
+  }, 30000);
+
   test('tabs still work while the library is loading', async () => {
     process.env.HANG_LIB = '1';
     const spy = jest.spyOn(console, 'error').mockImplementation(() => {});

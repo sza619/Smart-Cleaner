@@ -23,7 +23,7 @@ export type Celebration = {
   subtitle: string;
 };
 
-export const DEFAULT_SETTINGS: Settings = { theme: 'system', sessionSize: 20, haptics: true, videoMuted: true, sorts: {} };
+export const DEFAULT_SETTINGS: Settings = { theme: 'system', sessionSize: 20, haptics: true, videoMuted: true, sorts: {}, appsOptIn: false, filesOptIn: false };
 
 const SORT_KEYS = new Set(['largest', 'smallest', 'newest', 'oldest']);
 
@@ -104,6 +104,8 @@ export function sanitizeState(raw: unknown): PersistedState {
     haptics: typeof s.haptics === 'boolean' ? s.haptics : true,
     videoMuted: typeof s.videoMuted === 'boolean' ? s.videoMuted : true,
     sorts: {},
+    appsOptIn: s.appsOptIn === true,
+    filesOptIn: s.filesOptIn === true,
   };
   if (s.sorts && typeof s.sorts === 'object') {
     for (const [k, v] of Object.entries(s.sorts)) if (typeof v === 'string' && SORT_KEYS.has(v)) settings.sorts[k] = v as SortKey;

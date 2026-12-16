@@ -1,0 +1,18 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+  <!-- Apps tool. Listing apps and the uninstall prompt need no runtime prompt;
+       sizes and last-used dates need "Usage access", which the user grants in Settings
+       only if they open the Apps tool and choose to. -->
+  <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
+      tools:ignore="QueryAllPackagesPermission" />
+  <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+  <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
+      tools:ignore="ProtectedPermissions" />
+
+  <!-- Files tool (Android 11+): "All files access", granted in Settings only if the user opts in. -->
+  <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+      tools:ignore="ScopedStorage" />
+
+  <!-- Android 10 needs this to read file paths outside the media folders. -->
+  <application android:requestLegacyExternalStorage="true" />
+</manifest>

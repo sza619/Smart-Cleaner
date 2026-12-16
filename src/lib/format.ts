@@ -109,3 +109,17 @@ export function greeting(now = new Date()): string {
   if (h < 18) return 'Good afternoon';
   return 'Good evening';
 }
+
+/** "today", "yesterday", "3 days ago", "5 months ago", "2 years ago". */
+export function relativeDays(ts: number, now = Date.now()): string {
+  const days = Math.floor((now - ts) / 86400000);
+  if (days < 1) return 'today';
+  if (days < 2) return 'yesterday';
+  if (days < 30) return `${days} days ago`;
+  if (days < 365) {
+    const mo = Math.max(1, Math.floor(days / 30.44));
+    return `${mo} month${mo === 1 ? '' : 's'} ago`;
+  }
+  const y = Math.max(1, Math.floor(days / 365.25));
+  return `${y} year${y === 1 ? '' : 's'} ago`;
+}
