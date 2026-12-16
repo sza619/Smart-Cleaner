@@ -1,0 +1,157 @@
+import { beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { act, fireEvent, renderRouter, screen, waitFor } from 'expo-router/testing-library';
+
+// ---- native module mocks -------------------------------------------------
+const DAY = 86400000;
+const NOW = Date.now();
+const mockAssets = Array.from({ length: 40 }, (_, i) => ({
+  id: `content://media/external/images/media/${i + 1}`,
+  filename: i % 7 === 0 ? `Screenshot_${i}.png` : `IMG_${i}.jpg`,
+  mediaType: i % 9 === 0 ? 'video' : 'image',
+  width: 4000,
+  height: 3000,
+  duration: i % 9 === 0 ? 12000 : null,
+  creationTime: NOW - i * 9 * DAY,
+  modificationTime: NOW - i * 9 * DAY,
+  isFavorite: false,
+}));
+
+const mockFiles: Record<string, string> = {};
+
+jest.mock('expo-media-library', () => {
+  class Query {
+    within() { return this; }
+    orderBy() { return this; }
+    album() { return this; }
+    limit() { return this; }
+    offset() { return this; }
+    async exeForMetadata() { if (process.env.HANG_LIB) return new Promise(() => {}); return process.env.EMPTY_LIB ? [] : mockAssets; }
+  }
+  class Asset {
+    id: string;
+    constructor(id: string) { this.id = id; }
+    async getUri() { return `file:///data/${this.id.split('/').pop()}.jpg`; }
+    async getIsInCloud() { return false; }
+    async getMediaSubtypes() { return []; }
+    static async delete() {}
+    static async create() { return new Asset('content://new'); }
+  }
+  class Album {
+    id: string;
+    constructor(id: string) { this.id = id; }
+    static async getAlbumsMetadata() { return [{ id: '1', title: 'Screenshots' }]; }
+  }
+  const granted = { granted: true, status: 'granted', canAskAgain: true, expires: 'never', accessPrivileges: 'all' };
+  return {
+    Query, Asset, Album,
+    AssetField: { MEDIA_TYPE: 'mediaType', CREATION_TIME: 'creationTime', MODIFICATION_TIME: 'modificationTime' },
+    MediaType: { IMAGE: 'image', VIDEO: 'video', AUDIO: 'audio', UNKNOWN: 'unknown' },
+    MediaSubtype: { SCREENSHOT: 'screenshot', LIVE_PHOTO: 'livePhoto', HIGH_FRAME_RATE: 'highFrameRate' },
+    getPermissionsAsync: async () => granted,
+    requestPermissionsAsync: async () => granted,
+    presentPermissionsPicker: async () => {},
+    addListener: () => ({ remove() {} }),
+  };
+});
+
+jest.mock('expo-file-system', () => {
+  class File {
+    uri: string;
+    constructor(...parts: unknown[]) {
+      this.uri = parts.map((p) => (typeof p === 'string' ? p : (p as { uri: string }).uri)).join('/');
+    }
+    get exists() { return this.uri in mockFiles; }
+    get size() { return 2_500_000; }
+    textSync() { if (!(this.uri in mockFiles)) throw new Error('nope'); return mockFiles[this.uri]; }
+    write(s: string) { mockFiles[this.uri] = s; }
+    create() { mockFiles[this.uri] = ''; }
+    delete() { delete mockFiles[this.uri]; }
+    moveSync(t: File) { mockFiles[t.uri] = mockFiles[this.uri]; delete mockFiles[this.uri]; }
+    move(t: File) { this.moveSync(t); }
+  }
+  return {
+    File,
+    Paths: { document: { uri: 'file:///doc' }, cache: { uri: 'file:///cache' }, totalDiskSpace: 128e9, availableDiskSpace: 20e9 },
+  };
+});
+
+jest.mock('expo-image-manipulator', () => ({
+  ImageManipulator: { manipulate: () => ({ resize() { return this; }, renderAsync: async () => ({ saveAsync: async () => ({ uri: 'file:///x.png', width: 32, height: 32 }), release() {} }), release() {} }) },
+  SaveFormat: { PNG: 'png', JPEG: 'jpeg' },
+}));
+
+jest.mock('@expo-google-fonts/space-grotesk', () => ({
+  useFonts: () => [true, null],
+  SpaceGrotesk_600SemiBold: 1,
+  SpaceGrotesk_700Bold: 2,
+}));
+
+// ---------------------------------------------------------------------------
+
+const APP = `${process.cwd()}/src/app`;
+
+function realErrors(spy: { mock: { calls: unknown[][] } }) {
+  return spy.mock.calls.map((c) => String(c[0]).slice(0, 300)).filter((m) => !m.includes('act('));
+}
+
+describe('app smoke test', () => {
+  beforeEach(() => {
+    delete process.env.HANG_LIB;
+    delete process.env.EMPTY_LIB;
+    for (const k of Object.keys(mockFiles)) delete mockFiles[k];
+    mockFiles['file:///doc/state.json'] = JSON.stringify({ version: 1, onboarded: true });
+  });
+
+  test('loads the library and every tab opens without errors', async () => {
+    const spy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    await renderRouter(APP, { initialUrl: '/' });
+    await waitFor(() => expect(screen.getByText(/40 photos & videos/)).toBeTruthy(), { timeout: 8000 });
+
+    const expectations: [string, RegExp][] = [
+      ['Swipe', /Pick a deck/],
+      ['Tools', /Quick ways to win back space/],
+      ['Trophies', /badges earned/],
+      ['Home', /40 photos & videos/],
+    ];
+    for (const [tab, text] of expectations) {
+      await act(async () => {
+        fireEvent.press(screen.getByLabelText(tab));
+      });
+      await waitFor(() => expect(screen.getByText(text)).toBeTruthy());
+    }
+    screen.unmount();
+    spy.mockRestore();
+    expect(realErrors(spy)).toEqual([]);
+  }, 30000);
+
+  test('tabs still work while the library is loading', async () => {
+    process.env.HANG_LIB = '1';
+    const spy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    await renderRouter(APP, { initialUrl: '/' });
+    await waitFor(() => expect(screen.getByText('Keep or Toss')).toBeTruthy());
+    for (const tab of ['Swipe', 'Tools', 'Trophies', 'Home']) {
+      await act(async () => {
+        fireEvent.press(screen.getByLabelText(tab));
+      });
+    }
+    screen.unmount();
+    spy.mockRestore();
+    expect(realErrors(spy)).toEqual([]);
+  }, 30000);
+
+  test('the next launch shows the cached library right away', async () => {
+    await renderRouter(APP, { initialUrl: '/' });
+    await waitFor(() => expect(screen.getByText(/40 photos & videos/)).toBeTruthy(), { timeout: 8000 });
+    // Unmounting flushes pending writes, like the app going to the background.
+    await act(async () => {
+      screen.unmount();
+    });
+    expect(mockFiles['file:///doc/library.json']).toBeTruthy();
+
+    // Second launch: the native query never answers, but the cache is shown immediately.
+    process.env.HANG_LIB = '1';
+    await renderRouter(APP, { initialUrl: '/' });
+    await waitFor(() => expect(screen.getByText(/40 photos & videos/)).toBeTruthy());
+    screen.unmount();
+  }, 30000);
+});

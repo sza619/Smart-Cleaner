@@ -35,6 +35,7 @@ import {
   sanitizeState,
   type Celebration,
 } from './state';
+import { decodeLibrary, encodeLibrary, libraryChanged } from './libraryCache';
 import { createDebouncedWriter, readJson } from './storage';
 import type { Decision, LibItem, PersistedState, Settings } from './types';
 
@@ -60,7 +61,7 @@ export type SessionSummary = {
 
 export type EmptyTrashResult =
   | { ok: true; count: number; bytes: number; xp: number }
-  | { ok: false; reason: 'cancelled' | 'empty' };
+  | { ok: false; reason: 'cancelled' | 'empty' | 'unavailable' };
 
 type Store = {
   ready: boolean;
@@ -99,11 +100,13 @@ const StoreContext = createContext<Store | null>(null);
 const stateWriter = createDebouncedWriter('state', 300);
 const sizesWriter = createDebouncedWriter('sizes', 1500);
 const printsWriter = createDebouncedWriter('prints', 2000);
+const libraryWriter = createDebouncedWriter('library', 800);
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
-  const stateRef = useRef<PersistedState>(initialState());
-  const [state, setStateValue] = useState<PersistedState>(stateRef.current);
+  const [initial] = useState<PersistedState>(initialState);
+  const stateRef = useRef<PersistedState>(initial);
+  const [state, setStateValue] = useState<PersistedState>(initial);
   const [access, setAccess] = useState<Access>('unknown');
   const [library, setLibrary] = useState<LibraryState>({ status: 'idle', items: [] });
   const libraryRef = useRef<LibItem[]>([]);
@@ -148,11 +151,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       printsRef.current = storedPrints;
       setPrints(storedPrints);
     }
+    // Show the last known library instantly; a background refresh brings it up to date.
+    const cached = decodeLibrary(readJson('library'));
+    if (cached && cached.length) {
+      libraryRef.current = cached;
+      setLibrary({ status: 'ready', items: cached });
+    }
     setReady(true);
     return () => {
       stateWriter.flush();
       sizesWriter.flush();
       printsWriter.flush();
+      libraryWriter.flush();
     };
   }, []);
 
@@ -166,9 +176,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setLibrary((l) => ({ ...l, status: l.items.length ? l.status : 'loading', error: undefined }));
       try {
         const items = await loadLibrary();
+        const changed = libraryChanged(libraryRef.current, items);
         libraryRef.current = items;
         libraryLoaded.current = true;
-        setLibrary({ status: 'ready', items });
+        if (changed) {
+          setLibrary({ status: 'ready', items });
+          libraryWriter.schedule(encodeLibrary(items, Date.now()));
+        } else {
+          // Same library: keep the same array so nothing downstream recomputes.
+          setLibrary((l) => (l.status === 'ready' && !l.error ? l : { status: 'ready', items: l.items }));
+        }
         // Drop cached data for items that no longer exist.
         const ids = new Set(items.map((i) => i.id));
         let pruned = false;
@@ -182,8 +199,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           setPrints({ ...printsRef.current });
           printsWriter.schedule(printsRef.current);
         }
+        let prunedSizes = false;
+        const nextSizes = { ...sizesRef.current };
+        for (const id of Object.keys(nextSizes)) {
+          if (!ids.has(id)) {
+            delete nextSizes[id];
+            prunedSizes = true;
+          }
+        }
+        if (prunedSizes) {
+          sizesRef.current = nextSizes;
+          setSizes(nextSizes);
+          sizesWriter.schedule(nextSizes);
+        }
       } catch (e) {
-        setLibrary((l) => ({ ...l, status: 'error', error: e instanceof Error ? e.message : String(e) }));
+        const error = e instanceof Error ? e.message : String(e);
+        // With a cached library the app stays usable; only an empty library shows the error.
+        setLibrary((l) => ({ ...l, status: l.items.length ? 'ready' : 'error', error }));
       } finally {
         loadingRef.current = null;
       }
@@ -212,7 +244,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // Initial permission check, and re-check whenever the app returns to the foreground.
   useEffect(() => {
     if (!ready) return;
-    refreshAccess();
+    checkAccess().then(setAccess);
     const sub = AppState.addEventListener('change', (s) => {
       if (s === 'active') refreshAccess();
     });
@@ -239,6 +271,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         stateWriter.flush();
         sizesWriter.flush();
         printsWriter.flush();
+        libraryWriter.flush();
       }
     });
     return () => {
@@ -260,23 +293,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const pumpSizes = useCallback(() => {
-    while (sizeWorkers.current < 2 && sizeQueue.current.length) {
-      const item = sizeQueue.current.shift()!;
-      if (sizesRef.current[item.id] !== undefined) continue;
-      sizeWorkers.current++;
-      exactSize(item)
-        .then((bytes) => {
-          if (bytes != null) {
-            sizesRef.current = { ...sizesRef.current, [item.id]: bytes };
-            setSizes(sizesRef.current);
-            sizesWriter.schedule(sizesRef.current);
-          }
-        })
-        .finally(() => {
-          sizeWorkers.current--;
-          pumpSizes();
-        });
-    }
+    const pump = () => {
+      while (sizeWorkers.current < 2 && sizeQueue.current.length) {
+        const item = sizeQueue.current.shift()!;
+        if (sizesRef.current[item.id] !== undefined) continue;
+        sizeWorkers.current++;
+        exactSize(item)
+          .then((bytes) => {
+            if (bytes != null) {
+              sizesRef.current = { ...sizesRef.current, [item.id]: bytes };
+              setSizes(sizesRef.current);
+              sizesWriter.schedule(sizesRef.current);
+            }
+          })
+          .finally(() => {
+            sizeWorkers.current--;
+            pump();
+          });
+      }
+    };
+    pump();
   }, []);
 
   const ensureSizes = useCallback(
@@ -348,8 +384,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const emptyTrash = useCallback(
     async (ids?: string[]): Promise<EmptyTrashResult> => {
-      // Without a loaded library every item would look "missing": never guess.
-      if (!libraryLoaded.current) return { ok: false, reason: 'empty' };
+      // Without a fresh library every item could look "missing" (or stale): refresh first, never guess.
+      if (!libraryLoaded.current) await reloadLibrary();
+      if (!libraryLoaded.current) return { ok: false, reason: 'unavailable' };
       const lib = new Map(libraryRef.current.map((i) => [i.id, i]));
       const wanted = ids ? new Set(ids) : null;
       const entries = stateRef.current.trash.filter((t) => !wanted || wanted.has(t.id));
@@ -391,11 +428,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const removed = new Set(chunk.map((c) => c.id));
         libraryRef.current = libraryRef.current.filter((it) => !removed.has(it.id));
         setLibrary((l) => ({ ...l, items: l.items.filter((it) => !removed.has(it.id)) }));
+        libraryWriter.schedule(encodeLibrary(libraryRef.current, Date.now()));
       }
       stateWriter.flush();
       return { ok: true, count, bytes, xp };
     },
-    [commit]
+    [commit, reloadLibrary]
   );
 
   const recordCompressed = useCallback(() => {

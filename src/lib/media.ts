@@ -55,13 +55,39 @@ export async function manageLimitedAccess(): Promise<void> {
 
 const SCREENSHOT_NAME = /^(screenshot|screen_shot|screen shot|scr_|capture d|bildschirmfoto|captura)/i;
 
+/** Rejects if `p` takes longer than `ms`, so a stuck native call can never hang the app. */
+export function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`${what} timed out`)), ms);
+    p.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(t);
+        reject(e);
+      }
+    );
+  });
+}
+
+/**
+ * Ids of items in "Screenshots" folders (Android has no screenshot flag).
+ * Note: on Android, getAlbumsMetadata() returns one row per *file*, so album ids
+ * must be de-duplicated before querying each album once.
+ */
 async function androidScreenshotIds(): Promise<Set<string>> {
   const ids = new Set<string>();
   try {
-    const albums = await Album.getAlbumsMetadata();
+    const albums = await withTimeout(Album.getAlbumsMetadata(), 20000, 'Album list');
+    const shotAlbums = new Set<string>();
     for (const meta of albums) {
-      if (!/screenshot/i.test(meta.title)) continue;
-      const assets = await new Query().album(new Album(meta.id)).exeForMetadata();
+      if (meta && /screenshot/i.test(meta.title ?? '')) shotAlbums.add(String(meta.id));
+      if (shotAlbums.size >= 8) break;
+    }
+    for (const albumId of shotAlbums) {
+      const assets = await withTimeout(new Query().album(new Album(albumId)).exeForMetadata(), 20000, 'Screenshot album');
       for (const a of assets) ids.add(String(a.id));
     }
   } catch {
@@ -97,10 +123,14 @@ function toItem(m: AssetMetadata, shotIds: Set<string>): LibItem | null {
 /** Reads metadata for every photo and video the app can access, newest first. */
 export async function loadLibrary(): Promise<LibItem[]> {
   const [metas, shotIds] = await Promise.all([
-    new Query()
-      .within(AssetField.MEDIA_TYPE, [MediaType.IMAGE, MediaType.VIDEO])
-      .orderBy({ key: AssetField.CREATION_TIME, ascending: false })
-      .exeForMetadata(),
+    withTimeout(
+      new Query()
+        .within(AssetField.MEDIA_TYPE, [MediaType.IMAGE, MediaType.VIDEO])
+        .orderBy({ key: AssetField.CREATION_TIME, ascending: false })
+        .exeForMetadata(),
+      90000,
+      'Reading your photo library'
+    ),
     Platform.OS === 'android' ? androidScreenshotIds() : Promise.resolve(new Set<string>()),
   ]);
   const items: LibItem[] = [];

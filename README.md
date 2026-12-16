@@ -44,6 +44,19 @@ npx eas-cli@latest build --profile development --platform android
 npx expo start --dev-client
 ```
 
+## Build a test APK on your computer
+
+Needs Node, JDK 17 and the Android SDK (Android Studio installs both).
+
+```bash
+npm install
+npx expo prebuild --platform android --clean   # regenerate android/ after any app.json change
+cd android && ./gradlew assembleRelease
+# APK: android/app/build/outputs/apk/release/app-release.apk
+```
+
+The APK is built for 64-bit ARM phones only (`buildArchs` in `app.json`), which covers practically every Android phone in use. It's signed with the debug key, so it's fine for sideloading but not for the Play Store.
+
 ## Release builds
 
 ```bash
@@ -58,7 +71,8 @@ Bundle ID and package name are `com.sza619.keeportoss`. Change them in `app.json
 
 ## Notes
 
-- **Size**: no heavy dependencies (no ML, no analytics). Android release builds enable R8 minification and resource shrinking.
+- **Size**: no heavy dependencies (no ML, no analytics). Android release builds use R8 minification, resource shrinking, compressed native libraries and arm64 only, and only the two font weights the app uses are bundled.
+- **Fast start**: the library list, file sizes and look-alike fingerprints are cached on the phone. The app opens with the last known library and refreshes it in the background.
 - **Exact sizes**: these are read lazily from the file system. Until then, sizes are estimated from resolution and format, and shown with "≈". On iOS, items stored only in iCloud are never downloaded just to measure them.
 - **Favorites**: these are kept inside the app. Android would otherwise show a system dialog for every favorite.
 - **Compressed copies**: these are saved as new photos dated today. The original stays until you trash it.

@@ -35,6 +35,8 @@ export function useEmptyTrash() {
                   setFreed(r.bytes);
                 } else if (r.reason === 'cancelled') {
                   Alert.alert('Nothing was deleted', 'The deletion was cancelled. Your items are still in the trash.');
+                } else if (r.reason === 'unavailable') {
+                  Alert.alert('Try again in a moment', "Couldn't read your photo library right now. Nothing was deleted.");
                 } else {
                   Alert.alert('Trash is empty', 'These items are no longer on your device.');
                 }

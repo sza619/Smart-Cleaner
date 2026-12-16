@@ -1,4 +1,4 @@
-import { Tabs } from 'expo-router/js-tabs';
+import { Tabs, type BottomTabBarProps } from 'expo-router/js-tabs';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -13,12 +13,8 @@ const TABS: Record<string, { label: string; icon: IconName }> = {
   trophies: { label: 'Trophies', icon: 'trophy' },
 };
 
-type BarProps = {
-  state: { index: number; routes: { key: string; name: string }[] };
-  navigation: { emit: (e: { type: 'tabPress'; target: string; canPreventDefault: true }) => { defaultPrevented: boolean }; navigate: (name: string) => void };
-};
-
-function TabBar({ state, navigation }: BarProps) {
+// Typed against the navigator's real props (it passes `emitter` and `navigateToTab`, not `navigation`).
+function TabBar({ state, emitter, navigateToTab }: BottomTabBarProps) {
   const c = useTheme();
   const insets = useSafeAreaInsets();
   const haptic = useHaptics();
@@ -45,10 +41,10 @@ function TabBar({ state, navigation }: BarProps) {
             accessibilityState={{ selected: focused }}
             accessibilityLabel={meta.label}
             onPress={() => {
-              const e = navigation.emit({ type: 'tabPress', target: route.key, canPreventDefault: true });
+              const e = emitter.emit({ type: 'tabPress', target: route.key, canPreventDefault: true });
               if (!focused && !e.defaultPrevented) {
                 haptic('select');
-                navigation.navigate(route.name);
+                navigateToTab(route.key);
               }
             }}
             style={{ flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 48, gap: 3 }}
@@ -66,7 +62,7 @@ export default function TabsLayout() {
   const c = useTheme();
   return (
     <Tabs
-      tabBar={(props) => <TabBar {...(props as unknown as BarProps)} />}
+      tabBar={(props) => <TabBar {...props} />}
       screenOptions={{ headerShown: false, sceneStyle: { backgroundColor: c.bg } }}
     >
       <Tabs.Screen name="index" />
