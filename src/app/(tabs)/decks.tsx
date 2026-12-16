@@ -8,7 +8,7 @@ import { EmptyState, IconTile, ProgressBar, Row, T } from '@/components/ui';
 import { RANDOM_FILTERS, deckItems, deckProgress, monthsList, type MonthEntry, type RandomFilter } from '@/lib/decks';
 import { formatBytes, formatCount, monthLabelShort } from '@/lib/format';
 import { useInsights } from '@/lib/insights';
-import { useStore } from '@/lib/store';
+import { useLibrary, usePersisted } from '@/lib/store';
 import { useTheme } from '@/lib/theme';
 import { useNow } from '@/lib/useNow';
 
@@ -17,7 +17,8 @@ const MONTH_COLORS = ['#8B6CFF', '#6CB6FF', '#34D399', '#FFB547', '#FF8095', '#B
 export default function Decks() {
   const c = useTheme();
   const insets = useSafeAreaInsets();
-  const { library, state } = useStore();
+  const { library } = useLibrary();
+  const state = usePersisted();
   const insights = useInsights();
   const [pickRandom, setPickRandom] = useState(false);
   const items = library.items;

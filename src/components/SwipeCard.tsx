@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
-import { useImperativeHandle, type Ref } from 'react';
+import { useImperativeHandle, useRef, type Ref } from 'react';
 import { StyleSheet, View, useWindowDimensions } from 'react-native';
-import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
+import { GestureDetector, useCompetingGestures, usePanGesture, useTapGesture } from 'react-native-gesture-handler';
 import Animated, {
   Extrapolation,
   interpolate,
@@ -15,6 +15,7 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { agoLabel, formatBytes, formatDate } from '@/lib/format';
 import { fonts, useTheme } from '@/lib/theme';
 import type { Decision, LibItem } from '@/lib/types';
+import { CardVideo, type CardVideoHandle } from './CardVideo';
 import { Icon } from './Icon';
 import { Thumb } from './Thumb';
 import { T } from './ui';
@@ -110,6 +111,20 @@ export function SwipeCard({ item, bytes, exact, remaining, onDecision, onDragSta
     },
   });
 
+  // Tapping a video card plays or pauses it; a drag still swipes.
+  const videoRef = useRef<CardVideoHandle>(null);
+  const isVideo = item.kind === 'video';
+  const toggleVideo = () => videoRef.current?.toggle();
+  const tap = useTapGesture({
+    enabled: isVideo,
+    maxDistance: 10,
+    onActivate: () => {
+      'worklet';
+      scheduleOnRN(toggleVideo);
+    },
+  });
+  const gesture = useCompetingGestures(pan, tap);
+
   const cardStyle = useAnimatedStyle(() => ({
     transform: [
       { translateX: tx.value },
@@ -131,16 +146,17 @@ export function SwipeCard({ item, bytes, exact, remaining, onDecision, onDragSta
   }));
 
   return (
-    <GestureDetector gesture={pan}>
+    <GestureDetector gesture={gesture}>
       <Animated.View
         accessible
         accessibilityLabel={`${item.kind === 'video' ? 'Video' : 'Photo'} from ${formatDate(item.created)}, ${formatBytes(bytes)}`}
-        accessibilityHint="Swipe right to keep, left to delete, up to favorite"
+        accessibilityHint={`Swipe right to keep, left to delete, up to favorite${isVideo ? '. Tap to play or pause' : ''}`}
         style={[styles.card, { backgroundColor: c.surface, borderColor: c.borderStrong }, cardStyle]}
       >
         <Image source={{ uri: item.id }} style={StyleSheet.absoluteFill} contentFit="cover" blurRadius={40} cachePolicy="memory" />
         <View style={[StyleSheet.absoluteFill, { backgroundColor: c.scheme === 'dark' ? 'rgba(10,10,16,0.45)' : 'rgba(20,20,28,0.3)' }]} />
         <Thumb item={item} style={StyleSheet.absoluteFill} contentFit="contain" showBadges={false} priority="high" />
+        {isVideo ? <CardVideo ref={videoRef} item={item} cardGestures={[pan, tap]} /> : null}
 
         <View style={styles.topRow} pointerEvents="none">
           <View style={styles.chip}>

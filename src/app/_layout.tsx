@@ -10,7 +10,8 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { CelebrationToast } from '@/components/CelebrationToast';
 import { Onboarding } from '@/components/Onboarding';
-import { StoreProvider, useStore } from '@/lib/store';
+import { InsightsProvider } from '@/lib/insights';
+import { StoreProvider, useLibrary, useOnboarded, useSettings } from '@/lib/store';
 import { ThemeProvider, useTheme } from '@/lib/theme';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -19,7 +20,8 @@ export { ErrorBoundary } from 'expo-router';
 
 function Shell() {
   const c = useTheme();
-  const { ready, access, state } = useStore();
+  const { ready, access } = useLibrary();
+  const onboarded = useOnboarded();
 
   useEffect(() => {
     SystemUI.setBackgroundColorAsync(c.bg).catch(() => {});
@@ -32,7 +34,7 @@ function Shell() {
 
   if (!decided) return <View style={{ flex: 1, backgroundColor: c.bg }} />;
 
-  const needsOnboarding = !state.onboarded || (access !== 'granted' && access !== 'limited');
+  const needsOnboarding = !onboarded || (access !== 'granted' && access !== 'limited');
 
   return (
     <View style={{ flex: 1, backgroundColor: c.bg }}>
@@ -52,9 +54,9 @@ function Shell() {
 }
 
 function Themed() {
-  const { state } = useStore();
+  const settings = useSettings();
   return (
-    <ThemeProvider preference={state.settings.theme}>
+    <ThemeProvider preference={settings.theme}>
       <Shell />
     </ThemeProvider>
   );
@@ -71,7 +73,9 @@ export default function RootLayout() {
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
         <StoreProvider>
-          <Themed />
+          <InsightsProvider>
+            <Themed />
+          </InsightsProvider>
         </StoreProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>

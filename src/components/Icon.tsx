@@ -5,7 +5,9 @@ export type IconName =
   | 'home' | 'cards' | 'grid' | 'trophy' | 'settings' | 'flame' | 'target' | 'copy' | 'layers'
   | 'phone' | 'video' | 'trash' | 'check' | 'star' | 'undo' | 'back' | 'chevron' | 'levelUp'
   | 'close' | 'spark' | 'eye' | 'disk' | 'crown' | 'compress' | 'calendar' | 'shuffle' | 'clock'
-  | 'image' | 'play' | 'sun' | 'moon' | 'system' | 'restore' | 'lock' | 'live' | 'refresh' | 'info';
+  | 'image' | 'play' | 'sun' | 'moon' | 'system' | 'restore' | 'lock' | 'live' | 'refresh' | 'info'
+  | 'volume' | 'volumeOff' | 'blur' | 'chat' | 'download' | 'record' | 'apps' | 'folder' | 'sort' | 'file'
+  | 'music' | 'archive' | 'package' | 'bolt' | 'external' | 'shield';
 
 type Props = { name: IconName; size?: number; color: string; strokeWidth?: number; filled?: boolean };
 
@@ -237,6 +239,102 @@ function IconImpl({ name, size = 22, color, strokeWidth = 2, filled = false }: P
           <Path {...p} d="M21 3v5h-5M3 21v-5h5" />
         </>
       );
+      break;
+    case 'volume':
+      body = (
+        <>
+          <Path {...p} d="M4 9h4l5-4v14l-5-4H4z" />
+          <Path {...p} d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" />
+        </>
+      );
+      break;
+    case 'volumeOff':
+      body = (
+        <>
+          <Path {...p} d="M4 9h4l5-4v14l-5-4H4z" />
+          <Path {...p} d="M17 9.5l5 5M22 9.5l-5 5" />
+        </>
+      );
+      break;
+    case 'blur':
+      body = (
+        <>
+          <Circle {...p} cx={12} cy={12} r={8.5} strokeDasharray="2.5 3" />
+          <Circle {...p} cx={12} cy={12} r={4} />
+        </>
+      );
+      break;
+    case 'chat':
+      body = <Path {...p} d="M20 12a8 8 0 0 1-11.6 7.1L4 20l1-4.2A8 8 0 1 1 20 12z" />;
+      break;
+    case 'download':
+      body = <Path {...p} d="M12 4v11M7 10.5l5 5 5-5M5 20h14" />;
+      break;
+    case 'record':
+      body = (
+        <>
+          <Rect {...p} x={3} y={5} width={18} height={14} rx={3} />
+          <Circle {...p} cx={12} cy={12} r={3} fill={color} />
+        </>
+      );
+      break;
+    case 'apps':
+      body = (
+        <>
+          <Circle {...p} cx={6.5} cy={6.5} r={2.5} />
+          <Circle {...p} cx={17.5} cy={6.5} r={2.5} />
+          <Circle {...p} cx={6.5} cy={17.5} r={2.5} />
+          <Circle {...p} cx={17.5} cy={17.5} r={2.5} />
+        </>
+      );
+      break;
+    case 'folder':
+      body = <Path {...p} d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />;
+      break;
+    case 'sort':
+      body = <Path {...p} d="M7 4v16M3.5 16.5L7 20l3.5-3.5M17 20V4M13.5 7.5L17 4l3.5 3.5" />;
+      break;
+    case 'file':
+      body = (
+        <>
+          <Path {...p} d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+          <Path {...p} d="M14 3v5h5M9 13h6M9 17h4" />
+        </>
+      );
+      break;
+    case 'music':
+      body = (
+        <>
+          <Path {...p} d="M9 18V5l11-2v13" />
+          <Circle {...p} cx={6.5} cy={18} r={2.5} />
+          <Circle {...p} cx={17.5} cy={16} r={2.5} />
+        </>
+      );
+      break;
+    case 'archive':
+      body = (
+        <>
+          <Rect {...p} x={3} y={4} width={18} height={5} rx={1.5} />
+          <Path {...p} d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4" />
+        </>
+      );
+      break;
+    case 'package':
+      body = (
+        <>
+          <Path {...p} d="M12 3l8 4.5v9L12 21l-8-4.5v-9z" />
+          <Path {...p} d="M4 7.5l8 4.5 8-4.5M12 12v9" />
+        </>
+      );
+      break;
+    case 'bolt':
+      body = <Path {...p} fill={fill} d="M13 2L4 14h7l-1 8 9-12h-7z" />;
+      break;
+    case 'external':
+      body = <Path {...p} d="M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" />;
+      break;
+    case 'shield':
+      body = <Path {...p} d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" />;
       break;
     case 'info':
       body = (

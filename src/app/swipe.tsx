@@ -1,3 +1,4 @@
+import { Image } from 'expo-image';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, View } from 'react-native';
@@ -8,7 +9,7 @@ import { BackCard, SwipeCard, type SwipeCardHandle } from '@/components/SwipeCar
 import { Button, EmptyState, Header, IconButton, Screen, T, useHaptics } from '@/components/ui';
 import { buildSession, deckProgress, deckTitle, isValidDeckKey } from '@/lib/decks';
 import { xpForDecision } from '@/lib/gamification';
-import { useStore } from '@/lib/store';
+import { useActions, useLibrary, usePersisted, useSizes } from '@/lib/store';
 import { useTheme } from '@/lib/theme';
 import type { Decision, LibItem } from '@/lib/types';
 
@@ -18,8 +19,10 @@ export default function SwipeScreen() {
   const c = useTheme();
   const params = useLocalSearchParams<{ deck?: string }>();
   const deckKey = typeof params.deck === 'string' && isValidDeckKey(params.deck) ? params.deck : 'random:any';
-  const store = useStore();
-  const { library, state, decide, undo, sizes, sizeOf, ensureSizes, finishSession } = store;
+  const { library, byId } = useLibrary();
+  const state = usePersisted();
+  const { sizes, sizeOf } = useSizes();
+  const { decide, undo, ensureSizes, finishSession, setScanThrottled } = useActions();
   const haptic = useHaptics();
 
   // The session is fixed when the screen opens (and once the library has loaded).
@@ -39,13 +42,23 @@ export default function SwipeScreen() {
   const current = items[index];
   const total = items.length;
 
-  // Exact sizes for the cards coming up.
+  // Exact sizes for the cards coming up, and their images decoded ahead of time.
   useEffect(() => {
-    if (items.length) ensureSizes(items.slice(index, index + 4));
+    if (!items.length) return;
+    const next = items.slice(index, index + 4);
+    ensureSizes(next);
+    const photos = next.slice(1).filter((i) => i.kind === 'photo').map((i) => i.id);
+    if (photos.length) Image.prefetch(photos, 'memory').catch(() => {});
   }, [items, index, ensureSizes]);
 
+  // Swiping gets priority over a look-alike scan running in the background.
+  useEffect(() => {
+    setScanThrottled(true);
+    return () => setScanThrottled(false);
+  }, [setScanThrottled]);
+
   // A card may disappear from the library mid-session (deleted elsewhere): skip it.
-  if (current && library.status === 'ready' && !store.byId.has(current.id)) setIndex(index + 1);
+  if (current && library.status === 'ready' && !byId.has(current.id)) setIndex(index + 1);
 
   const onDecision = (decision: Decision) => {
     if (!current) return;

@@ -16,7 +16,16 @@ export type LibItem = {
   screenshot: boolean;
   /** True when the item is a live photo (iOS). */
   live: boolean;
+  /** True for screen recordings. */
+  recording?: boolean;
+  /** Where the item came from, when it sits in a folder the app tracks. */
+  source?: MediaSource;
+  /** Name of that folder, e.g. "WhatsApp Images". */
+  folder?: string;
 };
+
+/** Folders the app recognizes: chat apps and downloads. */
+export type MediaSource = 'chat' | 'download';
 
 export type Decision = 'keep' | 'trash' | 'fav';
 
@@ -29,10 +38,17 @@ export type TrashEntry = {
 
 export type ThemePref = 'system' | 'light' | 'dark';
 
+/** How a list of items is ordered. */
+export type SortKey = 'largest' | 'smallest' | 'newest' | 'oldest';
+
 export type Settings = {
   theme: ThemePref;
   sessionSize: number;
   haptics: boolean;
+  /** Videos in the swipe deck start muted. */
+  videoMuted: boolean;
+  /** Chosen sort order per tool screen. */
+  sorts: Record<string, SortKey>;
 };
 
 export type Stats = {

@@ -11,6 +11,7 @@ import {
 } from 'react';
 import { AppState } from 'react-native';
 
+import { createEtaEstimator } from './eta';
 import { estimateBytes } from './estimate';
 import type { Fingerprint } from './hash';
 import {
@@ -45,9 +46,20 @@ type LibraryState = {
   error?: string;
 };
 
-type ScanState = { running: boolean; done: number; total: number };
+export type ScanState = {
+  running: boolean;
+  done: number;
+  total: number;
+  /** Estimated milliseconds left, or null while estimating. */
+  etaMs: number | null;
+};
 
 type StoredPrint = Fingerprint & { m: number };
+
+/** True when a stored fingerprint is missing, out of date, or from an older app version. */
+export function needsPrint(p: StoredPrint | undefined, item: LibItem): boolean {
+  return !p || p.m !== item.modified || p.b === undefined;
+}
 
 export type SessionSummary = {
   deckKey: string;
@@ -63,22 +75,10 @@ export type EmptyTrashResult =
   | { ok: true; count: number; bytes: number; xp: number }
   | { ok: false; reason: 'cancelled' | 'empty' | 'unavailable' };
 
-type Store = {
-  ready: boolean;
-  state: PersistedState;
-  access: Access;
-  library: LibraryState;
-  byId: Map<string, LibItem>;
-  sizes: Record<string, number>;
-  prints: Record<string, Fingerprint>;
-  scan: ScanState;
-  celebrations: Celebration[];
-  lastSession: SessionSummary | null;
-
+export type Actions = {
   requestAccess: () => Promise<Access>;
   refreshAccess: () => Promise<Access>;
   reloadLibrary: () => Promise<void>;
-  sizeOf: (item: LibItem) => number;
   ensureSizes: (items: LibItem[]) => void;
   decide: (item: LibItem, decision: Decision) => number;
   undo: (id: string) => void;
@@ -86,16 +86,48 @@ type Store = {
   trashMany: (items: LibItem[], groupsCleaned?: number) => number;
   restore: (ids: string[]) => void;
   emptyTrash: (ids?: string[]) => Promise<EmptyTrashResult>;
-  recordCompressed: () => void;
+  recordCompressed: (count?: number) => void;
   updateSettings: (patch: Partial<Settings>) => void;
   setOnboarded: () => void;
   resetProgress: () => void;
   startScan: () => void;
   stopScan: () => void;
+  /** While on, the scan uses a single worker so the UI (for example swiping) stays smooth. */
+  setScanThrottled: (on: boolean) => void;
   dismissCelebration: (key: string) => void;
 };
 
-const StoreContext = createContext<Store | null>(null);
+type LibraryInfo = { ready: boolean; access: Access; library: LibraryState; byId: Map<string, LibItem> };
+type SizesInfo = { sizes: Record<string, number>; sizeOf: (item: LibItem) => number };
+type SessionInfo = { celebrations: Celebration[]; lastSession: SessionSummary | null };
+
+type Store = Actions &
+  LibraryInfo &
+  SizesInfo &
+  SessionInfo & {
+    state: PersistedState;
+    prints: Record<string, Fingerprint>;
+    scan: ScanState;
+  };
+
+// Separate contexts so a screen only re-renders when the data it reads changes
+// (for example, scan progress doesn't re-render the swipe deck).
+const ActionsContext = createContext<Actions | null>(null);
+const StateContext = createContext<PersistedState | null>(null);
+const SettingsContext = createContext<Settings | null>(null);
+const OnboardedContext = createContext<boolean | null>(null);
+const LibraryContext = createContext<LibraryInfo | null>(null);
+const SizesContext = createContext<SizesInfo | null>(null);
+const PrintsContext = createContext<Record<string, Fingerprint> | null>(null);
+const ScanContext = createContext<ScanState | null>(null);
+const SessionContext = createContext<SessionInfo | null>(null);
+
+/** Minimum time between publishing new fingerprints during a scan (regrouping is costly). */
+const PRINT_PUBLISH_MS = 2500;
+/** Exact sizes arriving in a burst are applied together. */
+const SIZE_FLUSH_MS = 250;
+
+
 
 const stateWriter = createDebouncedWriter('state', 300);
 const sizesWriter = createDebouncedWriter('sizes', 1500);
@@ -114,9 +146,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [sizes, setSizes] = useState<Record<string, number>>({});
   const printsRef = useRef<Record<string, StoredPrint>>({});
   const [prints, setPrints] = useState<Record<string, Fingerprint>>({});
-  const [scan, setScan] = useState<ScanState>({ running: false, done: 0, total: 0 });
+  const [scan, setScan] = useState<ScanState>({ running: false, done: 0, total: 0, etaMs: null });
   const scanToken = useRef(0);
   const scanRunning = useRef(false);
+  const scanThrottled = useRef(false);
+  const eta = useRef(createEtaEstimator());
+  const sizeFlushTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [celebrations, setCelebrations] = useState<Celebration[]>([]);
   const [lastSession, setLastSession] = useState<SessionSummary | null>(null);
   const sizeQueue = useRef<LibItem[]>([]);
@@ -302,8 +337,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           .then((bytes) => {
             if (bytes != null) {
               sizesRef.current = { ...sizesRef.current, [item.id]: bytes };
-              setSizes(sizesRef.current);
-              sizesWriter.schedule(sizesRef.current);
+              if (!sizeFlushTimer.current) {
+                sizeFlushTimer.current = setTimeout(() => {
+                  sizeFlushTimer.current = null;
+                  setSizes(sizesRef.current);
+                  sizesWriter.schedule(sizesRef.current);
+                }, SIZE_FLUSH_MS);
+              }
             }
           })
           .finally(() => {
@@ -436,10 +476,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [commit, reloadLibrary]
   );
 
-  const recordCompressed = useCallback(() => {
-    const r = applyCompressed(stateRef.current);
-    commit(r.state, r.celebrations);
-  }, [commit]);
+  const recordCompressed = useCallback(
+    (count = 1) => {
+      let next = stateRef.current;
+      const cele: Celebration[] = [];
+      for (let i = 0; i < count; i++) {
+        const r = applyCompressed(next);
+        next = r.state;
+        cele.push(...r.celebrations);
+      }
+      commit(next, cele);
+    },
+    [commit]
+  );
 
   const updateSettings = useCallback(
     (patch: Partial<Settings>) => {
@@ -461,50 +510,64 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const startScan = useCallback(() => {
     if (scanRunning.current) return;
     const token = ++scanToken.current;
-    const todo = libraryRef.current.filter((i) => {
-      if (i.kind !== 'photo') return false;
-      const p = printsRef.current[i.id];
-      return !p || p.m !== i.modified;
-    });
+    const todo = libraryRef.current.filter((i) => i.kind === 'photo' && needsPrint(printsRef.current[i.id], i));
     const totalPhotos = libraryRef.current.filter((i) => i.kind === 'photo').length;
     const already = totalPhotos - todo.length;
     if (todo.length === 0) {
-      setScan({ running: false, done: totalPhotos, total: totalPhotos });
+      setScan({ running: false, done: totalPhotos, total: totalPhotos, etaMs: 0 });
       return;
     }
     scanRunning.current = true;
-    setScan({ running: true, done: already, total: totalPhotos });
+    eta.current.reset();
+    eta.current.update(0, Date.now());
+    setScan({ running: true, done: already, total: totalPhotos, etaMs: null });
     let index = 0;
     let finished = 0;
-    let sinceFlush = 0;
+    let pending = 0;
+    let lastPublish = Date.now();
     const publish = () => {
+      pending = 0;
+      lastPublish = Date.now();
       setPrints({ ...printsRef.current });
       printsWriter.schedule(printsRef.current);
     };
-    const worker = async () => {
+    const report = () => {
+      const now = Date.now();
+      eta.current.update(finished, now);
+      setScan({ running: true, done: already + finished, total: totalPhotos, etaMs: eta.current.estimate(todo.length - finished) });
+    };
+    const worker = async (n: number) => {
       while (scanToken.current === token && index < todo.length) {
+        // Extra workers sit out while the UI needs the time.
+        if (n > 0 && scanThrottled.current) {
+          await new Promise((r) => setTimeout(r, 400));
+          continue;
+        }
         const item = todo[index++];
         const fp = await fingerprint(item);
         if (scanToken.current !== token) return;
         if (fp) {
           printsRef.current[item.id] = { ...fp, m: item.modified };
-          sinceFlush++;
+          pending++;
         }
         finished++;
-        if (sinceFlush >= 40) {
-          sinceFlush = 0;
-          publish();
-        }
-        if (finished % 10 === 0 || finished === todo.length) {
-          setScan({ running: true, done: already + finished, total: totalPhotos });
-        }
+        if (pending >= 40 && Date.now() - lastPublish >= PRINT_PUBLISH_MS) publish();
+        if (finished % 10 === 0 || finished === todo.length) report();
       }
     };
-    Promise.all([worker(), worker(), worker()]).finally(() => {
+    // The app's JS is paused in the background, so the measured rate restarts on return.
+    const appSub = AppState.addEventListener('change', (st) => {
+      if (st === 'active') {
+        eta.current.reset();
+        eta.current.update(finished, Date.now());
+      }
+    });
+    Promise.all([worker(0), worker(1), worker(2)]).finally(() => {
+      appSub.remove();
       if (scanToken.current !== token) return;
       scanRunning.current = false;
       publish();
-      setScan({ running: false, done: already + finished, total: totalPhotos });
+      setScan({ running: false, done: already + finished, total: totalPhotos, etaMs: 0 });
     });
   }, []);
 
@@ -513,54 +576,122 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     scanRunning.current = false;
     setPrints({ ...printsRef.current });
     printsWriter.schedule(printsRef.current);
-    setScan((s) => ({ ...s, running: false }));
+    setScan((s) => ({ ...s, running: false, etaMs: null }));
   }, []);
 
-  // Stop scanning when the screen that started it goes away is handled by callers; stop on unmount here.
-  useEffect(() => () => {
-    scanToken.current++;
+  const setScanThrottled = useCallback((on: boolean) => {
+    scanThrottled.current = on;
   }, []);
+
+  // Stop scanning and pending size updates when the provider goes away.
+  useEffect(
+    () => () => {
+      scanToken.current++;
+      if (sizeFlushTimer.current) clearTimeout(sizeFlushTimer.current);
+    },
+    []
+  );
 
   const dismissCelebration = useCallback((key: string) => {
     setCelebrations((c) => c.filter((x) => x.key !== key));
   }, []);
 
-  const value: Store = {
-    ready,
-    state,
-    access,
-    library,
-    byId,
-    sizes,
-    prints,
-    scan,
-    celebrations,
-    lastSession,
-    requestAccess,
-    refreshAccess,
-    reloadLibrary,
-    sizeOf,
-    ensureSizes,
-    decide,
-    undo,
-    finishSession,
-    trashMany,
-    restore,
-    emptyTrash,
-    recordCompressed,
-    updateSettings,
-    setOnboarded,
-    resetProgress,
-    startScan,
-    stopScan,
-    dismissCelebration,
-  };
+  const actions = useMemo<Actions>(
+    () => ({
+      requestAccess,
+      refreshAccess,
+      reloadLibrary,
+      ensureSizes,
+      decide,
+      undo,
+      finishSession,
+      trashMany,
+      restore,
+      emptyTrash,
+      recordCompressed,
+      updateSettings,
+      setOnboarded,
+      resetProgress,
+      startScan,
+      stopScan,
+      setScanThrottled,
+      dismissCelebration,
+    }),
+    [
+      requestAccess,
+      refreshAccess,
+      reloadLibrary,
+      ensureSizes,
+      decide,
+      undo,
+      finishSession,
+      trashMany,
+      restore,
+      emptyTrash,
+      recordCompressed,
+      updateSettings,
+      setOnboarded,
+      resetProgress,
+      startScan,
+      stopScan,
+      setScanThrottled,
+      dismissCelebration,
+    ]
+  );
+  const libraryInfo = useMemo<LibraryInfo>(() => ({ ready, access, library, byId }), [ready, access, library, byId]);
+  const sizesInfo = useMemo<SizesInfo>(() => ({ sizes, sizeOf }), [sizes, sizeOf]);
+  const sessionInfo = useMemo<SessionInfo>(() => ({ celebrations, lastSession }), [celebrations, lastSession]);
 
-  return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
+  return (
+    <ActionsContext.Provider value={actions}>
+      <StateContext.Provider value={state}>
+        <SettingsContext.Provider value={state.settings}>
+          <OnboardedContext.Provider value={state.onboarded}>
+            <LibraryContext.Provider value={libraryInfo}>
+              <SizesContext.Provider value={sizesInfo}>
+                <PrintsContext.Provider value={prints}>
+                  <ScanContext.Provider value={scan}>
+                    <SessionContext.Provider value={sessionInfo}>{children}</SessionContext.Provider>
+                  </ScanContext.Provider>
+                </PrintsContext.Provider>
+              </SizesContext.Provider>
+            </LibraryContext.Provider>
+          </OnboardedContext.Provider>
+        </SettingsContext.Provider>
+      </StateContext.Provider>
+    </ActionsContext.Provider>
+  );
 }
 
+function need<T>(v: T | null, name: string): T {
+  if (v === null) throw new Error(`${name} must be used inside StoreProvider`);
+  return v;
+}
+
+/** Stable callbacks: never cause a re-render. */
+export const useActions = () => need(useContext(ActionsContext), 'useActions');
+/** The persisted app state (decisions, trash, stats). Changes on every swipe. */
+export const usePersisted = () => need(useContext(StateContext), 'usePersisted');
+/** User settings only. */
+export const useSettings = () => need(useContext(SettingsContext), 'useSettings');
+export const useOnboarded = () => need(useContext(OnboardedContext), 'useOnboarded');
+export const useLibrary = () => need(useContext(LibraryContext), 'useLibrary');
+export const useSizes = () => need(useContext(SizesContext), 'useSizes');
+export const usePrints = () => need(useContext(PrintsContext), 'usePrints');
+export const useScan = () => need(useContext(ScanContext), 'useScan');
+export const useSessionInfo = () => need(useContext(SessionContext), 'useSessionInfo');
+
+/**
+ * Everything at once. Re-renders on any change, so prefer the narrower hooks above
+ * in screens that stay open while data changes (lists, swiping, scanning).
+ */
 export function useStore(): Store {
-  const s = useContext(StoreContext);
-  if (!s) throw new Error('useStore must be used inside StoreProvider');
-  return s;
+  const actions = useActions();
+  const state = usePersisted();
+  const lib = useLibrary();
+  const sizes = useSizes();
+  const prints = usePrints();
+  const scan = useScan();
+  const session = useSessionInfo();
+  return { ...actions, ...lib, ...sizes, ...session, state, prints, scan };
 }

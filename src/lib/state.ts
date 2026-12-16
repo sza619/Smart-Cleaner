@@ -9,7 +9,7 @@ import {
   xpForDecision,
   xpForFreedBytes,
 } from './gamification';
-import type { Decision, PersistedState, Settings, Stats, TrashEntry } from './types';
+import type { Decision, PersistedState, Settings, SortKey, Stats, TrashEntry } from './types';
 
 /**
  * Pure state transitions for the persisted app state. Every function returns a new
@@ -23,7 +23,9 @@ export type Celebration = {
   subtitle: string;
 };
 
-export const DEFAULT_SETTINGS: Settings = { theme: 'system', sessionSize: 20, haptics: true };
+export const DEFAULT_SETTINGS: Settings = { theme: 'system', sessionSize: 20, haptics: true, videoMuted: true, sorts: {} };
+
+const SORT_KEYS = new Set(['largest', 'smallest', 'newest', 'oldest']);
 
 export const EMPTY_STATS: Stats = {
   xp: 0,
@@ -53,7 +55,7 @@ export function initialState(): PersistedState {
     trash: [],
     stats: { ...EMPTY_STATS },
     badges: {},
-    settings: { ...DEFAULT_SETTINGS },
+    settings: { ...DEFAULT_SETTINGS, sorts: {} },
     completedDecks: [],
     onboarded: false,
   };
@@ -100,7 +102,12 @@ export function sanitizeState(raw: unknown): PersistedState {
     theme: s.theme === 'light' || s.theme === 'dark' || s.theme === 'system' ? s.theme : 'system',
     sessionSize: [10, 20, 30, 50].includes(s.sessionSize) ? s.sessionSize : 20,
     haptics: typeof s.haptics === 'boolean' ? s.haptics : true,
+    videoMuted: typeof s.videoMuted === 'boolean' ? s.videoMuted : true,
+    sorts: {},
   };
+  if (s.sorts && typeof s.sorts === 'object') {
+    for (const [k, v] of Object.entries(s.sorts)) if (typeof v === 'string' && SORT_KEYS.has(v)) settings.sorts[k] = v as SortKey;
+  }
   const badges: Record<string, number> = {};
   if (r.badges && typeof r.badges === 'object') {
     for (const [k, v] of Object.entries(r.badges)) if (typeof v === 'number' && badgeById(k)) badges[k] = v;

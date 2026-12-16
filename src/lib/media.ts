@@ -16,7 +16,7 @@ import {
 import { Platform } from 'react-native';
 
 import { base64ToBytes, fingerprintPng, type Fingerprint } from './hash';
-import type { LibItem } from './types';
+import type { LibItem, MediaSource } from './types';
 
 export type Access = 'unknown' | 'granted' | 'limited' | 'denied' | 'undetermined';
 
@@ -54,6 +54,7 @@ export async function manageLimitedAccess(): Promise<void> {
 }
 
 const SCREENSHOT_NAME = /^(screenshot|screen_shot|screen shot|scr_|capture d|bildschirmfoto|captura)/i;
+const RECORDING_NAME = /^(screen[_ -]?record|screenrecorder|record_\d|screencast)/i;
 
 /** Rejects if `p` takes longer than `ms`, so a stuck native call can never hang the app. */
 export function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
@@ -72,41 +73,68 @@ export function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise
   });
 }
 
+const CHAT_FOLDER = /whatsapp|telegram|signal|messenger|instagram|snapchat|viber|wechat|imo|line|facebook|discord|tiktok/i;
+const DOWNLOAD_FOLDER = /download/i;
+const RECORDING_FOLDER = /screen ?record|screencast|recordings?$/i;
+const SCREENSHOT_FOLDER = /screenshot/i;
+
+type FolderTag = { folder: string; screenshot?: boolean; recording?: boolean; source?: MediaSource };
+
+/** How a folder name is classified, or null when the app doesn't track it. */
+export function classifyFolder(title: string): Omit<FolderTag, 'folder'> | null {
+  if (SCREENSHOT_FOLDER.test(title)) return { screenshot: true };
+  if (RECORDING_FOLDER.test(title)) return { recording: true };
+  if (CHAT_FOLDER.test(title)) return { source: 'chat' };
+  if (DOWNLOAD_FOLDER.test(title)) return { source: 'download' };
+  return null;
+}
+
 /**
- * Ids of items in "Screenshots" folders (Android has no screenshot flag).
+ * Items that sit in folders the app tracks (screenshots, screen recordings, chat apps, downloads).
  * Note: on Android, getAlbumsMetadata() returns one row per *file*, so album ids
  * must be de-duplicated before querying each album once.
  */
-async function androidScreenshotIds(): Promise<Set<string>> {
-  const ids = new Set<string>();
+async function folderTags(): Promise<Map<string, FolderTag>> {
+  const tags = new Map<string, FolderTag>();
   try {
     const albums = await withTimeout(Album.getAlbumsMetadata(), 20000, 'Album list');
-    const shotAlbums = new Set<string>();
+    const wanted = new Map<string, string>();
     for (const meta of albums) {
-      if (meta && /screenshot/i.test(meta.title ?? '')) shotAlbums.add(String(meta.id));
-      if (shotAlbums.size >= 8) break;
+      if (!meta) continue;
+      const id = String(meta.id);
+      const title = meta.title ?? '';
+      if (!wanted.has(id) && classifyFolder(title)) wanted.set(id, title);
+      if (wanted.size >= 40) break;
     }
-    for (const albumId of shotAlbums) {
-      const assets = await withTimeout(new Query().album(new Album(albumId)).exeForMetadata(), 20000, 'Screenshot album');
-      for (const a of assets) ids.add(String(a.id));
+    for (const [albumId, title] of wanted) {
+      const cls = classifyFolder(title)!;
+      try {
+        const assets = await withTimeout(new Query().album(new Album(albumId)).exeForMetadata(), 20000, 'Folder');
+        for (const a of assets) tags.set(String(a.id), { folder: title, ...cls });
+      } catch {
+        // Skip this folder.
+      }
     }
   } catch {
     // Fall back to filename matching only.
   }
-  return ids;
+  return tags;
 }
 
-function toItem(m: AssetMetadata, shotIds: Set<string>): LibItem | null {
+function toItem(m: AssetMetadata, tags: Map<string, FolderTag>): LibItem | null {
   if (m.mediaType !== MediaType.IMAGE && m.mediaType !== MediaType.VIDEO) return null;
   const id = String(m.id);
   const filename = m.filename ?? '';
   const subtypes = m.mediaSubtypes ?? [];
   const created = m.creationTime ?? m.modificationTime ?? 0;
   const kind = m.mediaType === MediaType.VIDEO ? 'video' : 'photo';
+  const tag = tags.get(id);
   const screenshot =
     kind === 'photo' &&
-    (subtypes.includes(MediaSubtype.SCREENSHOT) || shotIds.has(id) || (Platform.OS === 'android' && SCREENSHOT_NAME.test(filename)));
-  return {
+    (subtypes.includes(MediaSubtype.SCREENSHOT) || !!tag?.screenshot || (Platform.OS === 'android' && SCREENSHOT_NAME.test(filename)));
+  const recording =
+    kind === 'video' && (subtypes.includes(MediaSubtype.SCREEN_RECORDING) || !!tag?.recording || RECORDING_NAME.test(filename));
+  const item: LibItem = {
     id,
     kind,
     filename,
@@ -118,11 +146,17 @@ function toItem(m: AssetMetadata, shotIds: Set<string>): LibItem | null {
     screenshot,
     live: subtypes.includes(MediaSubtype.LIVE_PHOTO),
   };
+  if (recording) item.recording = true;
+  if (tag?.source) {
+    item.source = tag.source;
+    item.folder = tag.folder;
+  }
+  return item;
 }
 
 /** Reads metadata for every photo and video the app can access, newest first. */
 export async function loadLibrary(): Promise<LibItem[]> {
-  const [metas, shotIds] = await Promise.all([
+  const [metas, tags] = await Promise.all([
     withTimeout(
       new Query()
         .within(AssetField.MEDIA_TYPE, [MediaType.IMAGE, MediaType.VIDEO])
@@ -131,12 +165,12 @@ export async function loadLibrary(): Promise<LibItem[]> {
       90000,
       'Reading your photo library'
     ),
-    Platform.OS === 'android' ? androidScreenshotIds() : Promise.resolve(new Set<string>()),
+    folderTags(),
   ]);
   const items: LibItem[] = [];
   const seen = new Set<string>();
   for (const m of metas) {
-    const it = toItem(m, shotIds);
+    const it = toItem(m, tags);
     if (it && !seen.has(it.id)) {
       seen.add(it.id);
       items.push(it);
@@ -211,12 +245,15 @@ function safeDelete(uri: string | undefined) {
   }
 }
 
+/** Side of the square thumbnail fingerprints are computed from. */
+export const PRINT_SIDE = 64;
+
 /** Visual fingerprint of a photo, computed from a tiny downscaled copy. */
 export async function fingerprint(item: LibItem): Promise<Fingerprint | null> {
   let outUri: string | undefined;
-  const ctx = ImageManipulator.manipulate(item.id, { maxWidth: 96, maxHeight: 96 });
+  const ctx = ImageManipulator.manipulate(item.id, { maxWidth: PRINT_SIDE * 3, maxHeight: PRINT_SIDE * 3 });
   try {
-    ctx.resize({ width: 32, height: 32 });
+    ctx.resize({ width: PRINT_SIDE, height: PRINT_SIDE });
     const img = await ctx.renderAsync();
     try {
       const res = await img.saveAsync({ format: SaveFormat.PNG, base64: true });

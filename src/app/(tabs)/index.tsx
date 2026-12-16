@@ -4,6 +4,7 @@ import { useMemo } from 'react';
 import { ActivityIndicator, Pressable, View } from 'react-native';
 
 import { Icon, type IconName } from '@/components/Icon';
+import { ScanBanner } from '@/components/ScanBanner';
 import { StorageRing } from '@/components/StorageRing';
 import { Button, Card, IconButton, IconTile, ProgressBar, Row, Screen, T } from '@/components/ui';
 import { monthsList, nextDeckKey } from '@/lib/decks';
@@ -11,7 +12,7 @@ import { dayKey, formatBytes, formatCount, greeting } from '@/lib/format';
 import { DAILY_QUEST_TARGET, XP, levelInfo, liveStreak, todayReviewed } from '@/lib/gamification';
 import { useInsights } from '@/lib/insights';
 import { manageLimitedAccess } from '@/lib/media';
-import { useStore } from '@/lib/store';
+import { useActions, useLibrary, usePersisted } from '@/lib/store';
 import { useTheme, type Palette } from '@/lib/theme';
 import { useNow } from '@/lib/useNow';
 
@@ -28,8 +29,9 @@ function diskSpace(): { total: number; free: number } {
 
 export default function Home() {
   const c = useTheme();
-  const store = useStore();
-  const { state, library, access, scan } = store;
+  const state = usePersisted();
+  const { library, access } = useLibrary();
+  const { reloadLibrary } = useActions();
   const insights = useInsights();
   const now = useNow();
   const today = dayKey(now);
@@ -56,7 +58,6 @@ export default function Home() {
     { kind: 'screenshots', label: 'Screenshots', icon: 'phone', bytes: insights.bytes.screenshots, count: insights.counts.screenshots, tone: 'blue' },
     { kind: 'videos', label: 'Large videos', icon: 'video', bytes: insights.bytes.largeVideos, count: insights.counts.largeVideos, tone: 'del' },
   ];
-  const needsScan = insights.scannedFraction < 1;
 
   return (
     <Screen scroll>
@@ -120,26 +121,9 @@ export default function Home() {
         </View>
       </Card>
 
-      {needsScan && library.items.length > 0 ? (
-        <Pressable
-          accessibilityRole="button"
-          onPress={scan.running ? undefined : store.startScan}
-          style={{ marginTop: 10, paddingHorizontal: 16, paddingVertical: 12, borderRadius: 18, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, gap: 8 }}
-        >
-          <Row style={{ justifyContent: 'space-between' }}>
-            <Row gap={8}>
-              <Icon name="spark" size={16} color={c.accentText} />
-              <T variant="small" style={{ fontWeight: '600' }}>
-                {scan.running ? 'Scanning for look-alikes…' : 'Scan for duplicates & similar photos'}
-              </T>
-            </Row>
-            <T variant="caption" color={c.muted}>
-              {Math.floor(insights.scannedFraction * 100)}%
-            </T>
-          </Row>
-          {scan.running ? <ProgressBar value={insights.scannedFraction} height={5} /> : null}
-        </Pressable>
-      ) : null}
+      <View style={{ marginTop: 10 }}>
+        <ScanBanner />
+      </View>
 
       <View style={{ marginTop: 18, gap: 8 }}>
         <Row style={{ justifyContent: 'space-between' }}>
@@ -240,7 +224,7 @@ export default function Home() {
       {library.status === 'error' ? (
         <Card tone="del" style={{ marginTop: 14 }}>
           <T variant="small">Couldn&apos;t read your library. {library.error}</T>
-          <Button label="Try again" small kind="secondary" onPress={store.reloadLibrary} style={{ marginTop: 10 }} />
+          <Button label="Try again" small kind="secondary" onPress={reloadLibrary} style={{ marginTop: 10 }} />
         </Card>
       ) : null}
     </Screen>

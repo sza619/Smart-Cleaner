@@ -1,85 +1,202 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, FlatList, Pressable, useWindowDimensions, View } from 'react-native';
+import { Alert, FlatList, Pressable, ScrollView, useWindowDimensions, View } from 'react-native';
 import Animated, { FadeInDown, FadeOutUp } from 'react-native-reanimated';
 
-import { Icon } from '@/components/Icon';
+import { Icon, type IconName } from '@/components/Icon';
+import { ScanBanner } from '@/components/ScanBanner';
 import { SelectThumb } from '@/components/SelectThumb';
-import { Button, Card, EmptyState, Header, ProgressBar, Row, Screen, T, useHaptics } from '@/components/ui';
+import { SortBar, useSort } from '@/components/SortBar';
+import { Button, Card, EmptyState, Header, Row, Screen, T, useHaptics } from '@/components/ui';
 import { formatBytes, formatCount } from '@/lib/format';
 import type { Group } from '@/lib/grouping';
-import { OLD_SCREENSHOT_MS, useInsights } from '@/lib/insights';
-import { useStore } from '@/lib/store';
+import { OLD_SCREENSHOT_MS, useInsights, type ListKind } from '@/lib/insights';
+import { sortBy } from '@/lib/sort';
+import { useActions, useLibrary, useScan, useSizes } from '@/lib/store';
 import { useTheme } from '@/lib/theme';
-import type { LibItem } from '@/lib/types';
+import type { LibItem, SortKey } from '@/lib/types';
 import { useNow } from '@/lib/useNow';
 
-type Kind = 'duplicates' | 'similar' | 'screenshots' | 'videos';
+type GroupKind = 'duplicates' | 'similar';
+type Kind = GroupKind | ListKind;
 
-const META: Record<Kind, { title: string; empty: string; emptyBody: string; hint: string }> = {
+type Meta = {
+  title: string;
+  icon: IconName;
+  empty: string;
+  emptyBody: string;
+  hint: string;
+  sort: SortKey;
+  /** Needs the look-alike scan. */
+  scan?: boolean;
+  /** Mostly videos: shown in two columns with sizes. */
+  wide?: boolean;
+  /** Group items by folder with filter chips. */
+  folders?: boolean;
+};
+
+export const REVIEW_META: Record<Kind, Meta> = {
   duplicates: {
     title: 'Duplicates',
+    icon: 'copy',
     empty: 'No duplicates found',
     emptyBody: 'Exact or near-exact copies of the same photo show up here.',
     hint: 'The best copy of each set is kept. Extra copies are ticked for the trash.',
+    sort: 'largest',
+    scan: true,
   },
   similar: {
     title: 'Similar photos',
+    icon: 'layers',
     empty: 'No similar shots found',
     emptyBody: 'Bursts and near-identical shots taken moments apart show up here.',
     hint: 'The sharpest shot of each set is kept. Tap any photo to change what goes.',
+    sort: 'newest',
+    scan: true,
   },
   screenshots: {
     title: 'Screenshots',
+    icon: 'phone',
     empty: 'No screenshots',
     emptyBody: 'Screenshots you take will show up here so you can clear them in one go.',
     hint: 'Screenshots older than 30 days are ticked. Tap to change.',
+    sort: 'newest',
   },
   videos: {
     title: 'Large videos',
+    icon: 'video',
     empty: 'No large videos',
-    emptyBody: 'Videos over 30 MB show up here, biggest first.',
-    hint: 'Biggest first. Tick the ones you no longer need.',
+    emptyBody: 'Videos over 30 MB show up here.',
+    hint: 'Tick the ones you no longer need.',
+    sort: 'largest',
+    wide: true,
+  },
+  blurry: {
+    title: 'Blurry photos',
+    icon: 'blur',
+    empty: 'No blurry photos',
+    emptyBody: 'Photos that look out of focus or shaken show up here after a scan.',
+    hint: 'Nothing is ticked: some soft photos are on purpose. Tap the ones to remove.',
+    sort: 'newest',
+    scan: true,
+  },
+  accidental: {
+    title: 'Accidental shots',
+    icon: 'moon',
+    empty: 'No accidental shots',
+    emptyBody: 'Near-black, blown-out and blank photos (pocket shots) show up here after a scan.',
+    hint: 'Nothing is ticked: night photos can look dark. Tap the ones to remove.',
+    sort: 'newest',
+    scan: true,
+  },
+  biggest: {
+    title: 'Biggest files',
+    icon: 'disk',
+    empty: 'Nothing here yet',
+    emptyBody: 'Your 100 biggest photos and videos show up here.',
+    hint: 'Your 100 biggest photos and videos. Tick the ones you no longer need.',
+    sort: 'largest',
+    wide: true,
+  },
+  chat: {
+    title: 'Chat app media',
+    icon: 'chat',
+    empty: 'No chat app media',
+    emptyBody: 'Photos and videos saved by WhatsApp, Telegram and other chat apps show up here.',
+    hint: 'Forwards and memes pile up fast. Tick what you no longer need.',
+    sort: 'largest',
+    folders: true,
+  },
+  downloads: {
+    title: 'Downloaded media',
+    icon: 'download',
+    empty: 'No downloaded media',
+    emptyBody: 'Photos and videos in your Downloads folder show up here.',
+    hint: 'Tick what you no longer need.',
+    sort: 'largest',
+    folders: true,
+  },
+  recordings: {
+    title: 'Screen recordings',
+    icon: 'record',
+    empty: 'No screen recordings',
+    emptyBody: 'Screen recordings show up here. They are often large and only needed once.',
+    hint: 'Tick the ones you no longer need.',
+    sort: 'largest',
+    wide: true,
+  },
+  oldVideos: {
+    title: 'Old videos',
+    icon: 'clock',
+    empty: 'No old videos',
+    emptyBody: 'Videos older than a year show up here.',
+    hint: 'Videos older than a year. Tick the ones you no longer need.',
+    sort: 'largest',
+    wide: true,
   },
 };
 
 const GAP = 6;
 
 function isKind(k: unknown): k is Kind {
-  return k === 'duplicates' || k === 'similar' || k === 'screenshots' || k === 'videos';
+  return typeof k === 'string' && k in REVIEW_META;
 }
 
 export default function Review() {
   const params = useLocalSearchParams<{ kind?: string }>();
   const kind: Kind = isKind(params.kind) ? params.kind : 'duplicates';
-  const meta = META[kind];
+  const meta = REVIEW_META[kind];
   const c = useTheme();
-  const store = useStore();
-  const { byId, sizeOf, ensureSizes, trashMany, scan, startScan, library } = store;
+  const { byId, library } = useLibrary();
+  const { sizeOf } = useSizes();
+  const { ensureSizes, trashMany, startScan } = useActions();
   const insights = useInsights();
   const haptic = useHaptics();
   const { width } = useWindowDimensions();
   const [overrides, setOverrides] = useState<Map<string, boolean>>(() => new Map());
   const [moved, setMoved] = useState<{ count: number; bytes: number } | null>(null);
+  const [folder, setFolder] = useState<string | null>(null);
+  const [sort, setSort] = useSort(`review:${kind}`, meta.sort);
   const grouped = kind === 'duplicates' || kind === 'similar';
 
-  // Look-alike groups need fingerprints: start (or resume) the scan once when this screen opens.
+  // Scan-based tools need fingerprints: start (or resume) the scan once when this screen opens.
   const autoStarted = useRef(false);
   useEffect(() => {
-    if (!grouped || autoStarted.current || library.status !== 'ready') return;
+    if (!meta.scan || autoStarted.current || library.status !== 'ready') return;
     autoStarted.current = true;
-    if (insights.scannedFraction < 1 && !scan.running) startScan();
-  }, [grouped, library.status, insights.scannedFraction, scan.running, startScan]);
+    if (insights.scannedFraction < 1) startScan();
+  }, [meta.scan, library.status, insights.scannedFraction, startScan]);
 
   const now = useNow();
-  const groups: Group[] = useMemo(
-    () => (kind === 'duplicates' ? insights.duplicates : kind === 'similar' ? insights.similar : []),
-    [kind, insights.duplicates, insights.similar]
-  );
-  const flat: LibItem[] = useMemo(
-    () => (kind === 'screenshots' ? insights.screenshots : kind === 'videos' ? insights.largeVideos : []),
-    [kind, insights.screenshots, insights.largeVideos]
-  );
+
+  const groups: Group[] = useMemo(() => {
+    if (!grouped) return [];
+    const raw = kind === 'duplicates' ? insights.duplicates : insights.similar;
+    const saving = (g: Group) => {
+      let s = 0;
+      for (const id of g.ids) {
+        if (id === g.best) continue;
+        const it = byId.get(id);
+        if (it) s += sizeOf(it);
+      }
+      return s;
+    };
+    return sortBy(raw, sort, saving, (g) => byId.get(g.best)?.created ?? 0);
+  }, [grouped, kind, insights.duplicates, insights.similar, sort, byId, sizeOf]);
+
+  const allFlat: LibItem[] = useMemo(() => (grouped ? [] : insights.lists[kind as ListKind]), [grouped, insights.lists, kind]);
+
+  const folders = useMemo(() => {
+    if (!meta.folders) return [];
+    const counts = new Map<string, number>();
+    for (const i of allFlat) counts.set(i.folder || 'Other', (counts.get(i.folder || 'Other') ?? 0) + 1);
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  }, [meta.folders, allFlat]);
+
+  const flat: LibItem[] = useMemo(() => {
+    const list = folder ? allFlat.filter((i) => (i.folder || 'Other') === folder) : allFlat;
+    return sortBy(list, sort, sizeOf, (i) => i.created);
+  }, [allFlat, folder, sort, sizeOf]);
 
   // Default selection for an item, before the user taps anything.
   const defaults = useMemo(() => {
@@ -99,7 +216,7 @@ export default function Review() {
 
   const allIds = useMemo(() => [...defaults.keys()], [defaults]);
 
-  // Fetch exact sizes for what is on screen so the totals are accurate.
+  // Fetch exact sizes so totals and size sorting are accurate.
   useEffect(() => {
     const items: LibItem[] = [];
     for (const id of allIds) {
@@ -137,7 +254,7 @@ export default function Review() {
 
   const setAll = (value: boolean) => {
     haptic('light');
-    const next = new Map<string, boolean>();
+    const next = new Map(overrides);
     for (const id of allIds) next.set(id, value);
     setOverrides(next);
   };
@@ -170,11 +287,10 @@ export default function Review() {
     commitTrash();
   };
 
-  const cols = grouped ? 3 : kind === 'videos' ? 2 : 3;
+  const cols = grouped ? 3 : meta.wide ? 2 : 3;
   const size = Math.floor((width - 40 - (grouped ? 28 : 0) - GAP * (cols - 1)) / cols);
   const total = grouped ? groups.length : flat.length;
-  const scanning = grouped && scan.running;
-  const notScanned = grouped && insights.scannedFraction === 0 && !scan.running;
+  const notScanned = !!meta.scan && insights.scannedFraction === 0;
 
   const subtitle = total
     ? grouped
@@ -184,25 +300,7 @@ export default function Review() {
 
   const header = (
     <View style={{ gap: 10, marginBottom: 12 }}>
-      {scanning ? (
-        <Card style={{ gap: 8, paddingVertical: 12 }}>
-          <Row style={{ justifyContent: 'space-between' }}>
-            <Row gap={8}>
-              <Icon name="spark" size={16} color={c.accentText} />
-              <T variant="small" style={{ fontWeight: '600' }}>
-                Scanning your photos…
-              </T>
-            </Row>
-            <T variant="caption" color={c.muted}>
-              {formatCount(scan.done)} / {formatCount(scan.total)}
-            </T>
-          </Row>
-          <ProgressBar value={scan.total ? scan.done / scan.total : 0} height={5} />
-          <T variant="caption" color={c.muted}>
-            Everything stays on your phone. Results appear as the scan goes.
-          </T>
-        </Card>
-      ) : null}
+      {meta.scan ? <ScanBanner whileRunningOnly /> : null}
       {moved ? (
         <Animated.View entering={FadeInDown} exiting={FadeOutUp}>
           <Pressable accessibilityRole="button" onPress={() => router.push('/trash')}>
@@ -218,6 +316,35 @@ export default function Review() {
           </Pressable>
         </Animated.View>
       ) : null}
+      {folders.length > 1 ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+          {[['All', allFlat.length] as [string, number], ...folders].map(([name, count]) => {
+            const active = name === 'All' ? folder === null : folder === name;
+            return (
+              <Pressable
+                key={name}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                onPress={() => setFolder(name === 'All' ? null : name)}
+                style={{
+                  paddingHorizontal: 12,
+                  height: 32,
+                  borderRadius: 16,
+                  justifyContent: 'center',
+                  backgroundColor: active ? c.text : c.surface,
+                  borderWidth: 1,
+                  borderColor: active ? c.text : c.border,
+                }}
+              >
+                <T variant="caption" color={active ? c.bg : c.textSec} style={{ fontWeight: '600' }}>
+                  {name} · {formatCount(count)}
+                </T>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      ) : null}
+      {total > 0 ? <SortBar value={sort} onChange={setSort} /> : null}
       {total > 0 ? (
         <Row style={{ justifyContent: 'space-between' }}>
           <T variant="caption" color={c.muted} style={{ flex: 1 }}>
@@ -233,46 +360,47 @@ export default function Review() {
     </View>
   );
 
-  const renderGroup = ({ item: g }: { item: Group }) => {
-    const items = g.ids.map((id) => byId.get(id)).filter((x): x is LibItem => !!x);
-    const extra = items.reduce((a, it) => a + (it.id === g.best ? 0 : sizeOf(it)), 0);
-    return (
-      <Card style={{ padding: 14, gap: 10 }}>
-        <Row style={{ justifyContent: 'space-between' }}>
-          <T variant="small" style={{ fontWeight: '700' }}>
-            {items.length} {kind === 'duplicates' ? 'copies' : 'shots'}
-          </T>
-          <T variant="caption" color={c.keepText}>
-            Save {formatBytes(extra)}
-          </T>
-        </Row>
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: GAP }}>
-          {items.map((it) => (
-            <SelectThumb key={it.id} item={it} size={size} selected={isSel(it.id)} onToggle={toggle} best={it.id === g.best} bytes={sizeOf(it)} />
-          ))}
-        </View>
-      </Card>
-    );
-  };
+  const renderGroup = useCallback(
+    ({ item: g }: { item: Group }) => {
+      const items = g.ids.map((id) => byId.get(id)).filter((x): x is LibItem => !!x);
+      const extra = items.reduce((a, it) => a + (it.id === g.best ? 0 : sizeOf(it)), 0);
+      return (
+        <Card style={{ padding: 14, gap: 10 }}>
+          <Row style={{ justifyContent: 'space-between' }}>
+            <T variant="small" style={{ fontWeight: '700' }}>
+              {items.length} {kind === 'duplicates' ? 'copies' : 'shots'}
+            </T>
+            <T variant="caption" color={c.keepText}>
+              Save {formatBytes(extra)}
+            </T>
+          </Row>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: GAP }}>
+            {items.map((it) => (
+              <SelectThumb key={it.id} item={it} size={size} selected={isSel(it.id)} onToggle={toggle} best={it.id === g.best} bytes={sizeOf(it)} />
+            ))}
+          </View>
+        </Card>
+      );
+    },
+    [byId, sizeOf, kind, c.keepText, size, isSel, toggle]
+  );
 
-  const renderFlat = ({ item }: { item: LibItem }) => (
-    <View style={{ width: size }}>
-      <SelectThumb item={item} size={size} selected={isSel(item.id)} onToggle={toggle} bytes={sizeOf(item)} />
-      {kind === 'videos' ? (
-        <T variant="caption" color={c.textSec} style={{ marginTop: 4, fontWeight: '600' }}>
-          {formatBytes(sizeOf(item))}
-        </T>
-      ) : null}
-    </View>
+  const renderFlat = useCallback(
+    ({ item }: { item: LibItem }) => (
+      <View style={{ width: size }}>
+        <SelectThumb item={item} size={size} selected={isSel(item.id)} onToggle={toggle} bytes={sizeOf(item)} />
+        {meta.wide || item.kind === 'video' ? (
+          <T variant="caption" color={c.textSec} style={{ marginTop: 4, fontWeight: '600' }} numberOfLines={1}>
+            {formatBytes(sizeOf(item))}
+          </T>
+        ) : null}
+      </View>
+    ),
+    [size, isSel, toggle, sizeOf, meta.wide, c.textSec]
   );
 
   const empty = (
-    <EmptyState
-      icon={kind === 'videos' ? 'video' : kind === 'screenshots' ? 'phone' : kind === 'similar' ? 'layers' : 'copy'}
-      title={scanning ? 'Looking…' : notScanned ? 'Not scanned yet' : meta.empty}
-      body={notScanned ? 'Scan your photos to find look-alikes. It runs on your phone and takes a minute.' : meta.emptyBody}
-      action={notScanned ? <Button label="Scan now" icon="spark" onPress={startScan} /> : undefined}
-    />
+    <ReviewEmpty icon={meta.icon} notScanned={notScanned} scanTool={!!meta.scan} title={meta.empty} body={meta.emptyBody} onScan={startScan} />
   );
 
   return (
@@ -307,7 +435,9 @@ export default function Review() {
           contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 24, gap: 10, flexGrow: 1 }}
           extraData={overrides}
           initialNumToRender={6}
+          maxToRenderPerBatch={6}
           windowSize={7}
+          removeClippedSubviews
         />
       ) : (
         <FlatList
@@ -322,9 +452,39 @@ export default function Review() {
           contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 24, gap: GAP, flexGrow: 1 }}
           extraData={overrides}
           initialNumToRender={18}
+          maxToRenderPerBatch={12}
           windowSize={7}
+          removeClippedSubviews
         />
       )}
     </Screen>
+  );
+}
+
+/** Empty state; only this part follows scan progress. */
+function ReviewEmpty({
+  icon,
+  notScanned,
+  scanTool,
+  title,
+  body,
+  onScan,
+}: {
+  icon: IconName;
+  notScanned: boolean;
+  scanTool: boolean;
+  title: string;
+  body: string;
+  onScan: () => void;
+}) {
+  const scan = useScan();
+  const scanning = scanTool && scan.running;
+  return (
+    <EmptyState
+      icon={icon}
+      title={scanning ? 'Looking…' : notScanned ? 'Not scanned yet' : title}
+      body={notScanned && !scanning ? 'Scan your photos first. It runs on your phone and nothing is uploaded.' : body}
+      action={notScanned && !scanning ? <Button label="Scan now" icon="spark" onPress={onScan} /> : undefined}
+    />
   );
 }

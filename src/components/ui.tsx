@@ -15,7 +15,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { useStore } from '@/lib/store';
+import { useSettings } from '@/lib/store';
 import { fonts, radius, useTheme } from '@/lib/theme';
 import { Icon, type IconName } from './Icon';
 
@@ -24,8 +24,7 @@ import { Icon, type IconName } from './Icon';
 // ---------------------------------------------------------------------------
 
 export function useHaptics() {
-  const { state } = useStore();
-  const enabled = state.settings.haptics;
+  const enabled = useSettings().haptics;
   return useCallback(
     (kind: 'light' | 'medium' | 'success' | 'warning' | 'select' = 'light') => {
       if (!enabled) return;

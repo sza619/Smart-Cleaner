@@ -3,9 +3,11 @@ import { useCallback, useMemo, useState } from 'react';
 import { FlatList, useWindowDimensions, View } from 'react-native';
 
 import { SelectThumb } from '@/components/SelectThumb';
+import { SortBar, useSort } from '@/components/SortBar';
 import { Button, EmptyState, Header, Row, Screen, T, useHaptics } from '@/components/ui';
 import { formatBytes, formatCount } from '@/lib/format';
-import { useStore } from '@/lib/store';
+import { sortBy } from '@/lib/sort';
+import { useActions, useLibrary, usePersisted } from '@/lib/store';
 import { useTheme } from '@/lib/theme';
 import type { LibItem } from '@/lib/types';
 import { useEmptyTrash } from '@/lib/useEmptyTrash';
@@ -15,13 +17,16 @@ const GAP = 6;
 
 export default function Trash() {
   const c = useTheme();
-  const { state, byId, restore } = useStore();
+  const state = usePersisted();
+  const { byId } = useLibrary();
+  const { restore } = useActions();
   const haptic = useHaptics();
   const empty = useEmptyTrash();
   const { width } = useWindowDimensions();
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [sort, setSort] = useSort('trash', 'newest');
 
-  // Newest additions first; items deleted outside the app are skipped (they are dropped on the next empty).
+  // Items deleted outside the app are skipped (they are dropped on the next empty).
   const entries = useMemo(() => {
     const out: { item: LibItem; bytes: number }[] = [];
     for (let i = state.trash.length - 1; i >= 0; i--) {
@@ -29,8 +34,8 @@ export default function Trash() {
       const item = byId.get(t.id);
       if (item) out.push({ item, bytes: t.bytes });
     }
-    return out;
-  }, [state.trash, byId]);
+    return sortBy(out, sort, (e) => e.bytes, (e) => e.item.created);
+  }, [state.trash, byId, sort]);
 
   // Drop selections that are no longer in the trash.
   const live = useMemo(() => {
@@ -123,9 +128,12 @@ export default function Trash() {
           columnWrapperStyle={{ gap: GAP }}
           contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 20, gap: GAP }}
           ListHeaderComponent={
-            <T variant="caption" color={c.muted} style={{ marginBottom: 10 }}>
-              Tap items to restore or delete just those.
-            </T>
+            <View style={{ gap: 10, marginBottom: 10 }}>
+              <SortBar value={sort} onChange={setSort} />
+              <T variant="caption" color={c.muted}>
+                Tap items to restore or delete just those.
+              </T>
+            </View>
           }
           renderItem={({ item: e }) => (
             <SelectThumb item={e.item} size={size} bytes={e.bytes} selected={live.has(e.item.id)} onToggle={toggle} tone="accent" />

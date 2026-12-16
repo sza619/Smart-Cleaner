@@ -284,9 +284,34 @@ export type Fingerprint = {
   a: string;
   /** Sharpness score. */
   s: number;
+  /** Mean brightness, 0-255. Missing in fingerprints from older app versions. */
+  b?: number;
+  /** Contrast (standard deviation of brightness), 0-128. Missing in older fingerprints. */
+  c?: number;
 };
+
+/** Mean and standard deviation of brightness. */
+export function brightness(img: GrayImage): { mean: number; std: number } {
+  const { data } = img;
+  if (data.length === 0) return { mean: 0, std: 0 };
+  let sum = 0;
+  let sumSq = 0;
+  for (let i = 0; i < data.length; i++) {
+    sum += data[i];
+    sumSq += data[i] * data[i];
+  }
+  const mean = sum / data.length;
+  return { mean, std: Math.sqrt(Math.max(0, sumSq / data.length - mean * mean)) };
+}
 
 export function fingerprintPng(png: Uint8Array): Fingerprint {
   const img = decodePngGray(png);
-  return { d: dHash(img), a: aHash(img), s: Math.round(sharpness(img) * 10) / 10 };
+  const { mean, std } = brightness(img);
+  return {
+    d: dHash(img),
+    a: aHash(img),
+    s: Math.round(sharpness(img) * 10) / 10,
+    b: Math.round(mean),
+    c: Math.round(std * 10) / 10,
+  };
 }

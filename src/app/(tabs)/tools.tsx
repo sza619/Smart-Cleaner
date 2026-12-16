@@ -1,12 +1,15 @@
 import { router, type Href } from 'expo-router';
-import { Pressable, View } from 'react-native';
+import { memo } from 'react';
+import { Platform, Pressable, View } from 'react-native';
 
 import { Icon, type IconName } from '@/components/Icon';
-import { Card, IconTile, ProgressBar, Row, Screen, T } from '@/components/ui';
+import { ScanBanner } from '@/components/ScanBanner';
+import { IconTile, Screen, T } from '@/components/ui';
 import { formatBytes, formatCount } from '@/lib/format';
 import { useInsights } from '@/lib/insights';
-import { useStore } from '@/lib/store';
-import { useTheme } from '@/lib/theme';
+import { useTheme, type Palette } from '@/lib/theme';
+
+type Tone = 'accent' | 'keep' | 'amber' | 'del' | 'blue';
 
 type Tool = {
   key: string;
@@ -14,64 +17,119 @@ type Tool = {
   title: string;
   detail: string;
   value?: string;
-  tone: 'accent' | 'keep' | 'amber' | 'del' | 'blue';
+  tone: Tone;
   href: Href;
 };
 
+const plural = (n: number, one: string, many: string) => `${formatCount(n)} ${n === 1 ? one : many}`;
+const review = (kind: string): Href => ({ pathname: '/review/[kind]', params: { kind } });
+
 export default function Tools() {
   const c = useTheme();
-  const { scan, startScan, library } = useStore();
   const insights = useInsights();
-  const scanned = insights.scannedFraction;
-  const unscanned = scanned === 0 && !scan.running;
-  const photos = library.items.filter((i) => i.kind === 'photo').length;
+  const { counts, bytes } = insights;
+  const unscanned = insights.scannedFraction === 0;
+  const scanned = (n: number, one: string, many: string) => (unscanned ? undefined : plural(n, one, many));
 
-  const tones = {
-    accent: { fg: c.accentText, bg: c.accentSoft },
-    keep: { fg: c.keep, bg: c.keepSoft },
-    amber: { fg: c.amberText, bg: c.amberSoft },
-    del: { fg: c.del, bg: c.delSoft },
-    blue: { fg: c.blue, bg: c.blueSoft },
-  };
-
-  const plural = (n: number, one: string, many: string) => `${formatCount(n)} ${n === 1 ? one : many}`;
-
-  const tools: Tool[] = [
+  const photoTools: Tool[] = [
     {
       key: 'similar',
       icon: 'layers',
       title: 'Similar photos',
-      detail: unscanned ? 'Bursts and near-identical shots' : plural(insights.counts.similar, 'set', 'sets'),
-      value: unscanned ? undefined : formatBytes(insights.bytes.similar),
+      detail: scanned(counts.similar, 'extra shot', 'extra shots') ?? 'Bursts and near-identical shots',
+      value: unscanned ? undefined : formatBytes(bytes.similar),
       tone: 'accent',
-      href: { pathname: '/review/[kind]', params: { kind: 'similar' } },
+      href: review('similar'),
     },
     {
       key: 'duplicates',
       icon: 'copy',
       title: 'Duplicates',
-      detail: unscanned ? 'Exact copies of the same photo' : plural(insights.counts.duplicates, 'set', 'sets'),
-      value: unscanned ? undefined : formatBytes(insights.bytes.duplicates),
+      detail: scanned(counts.duplicates, 'extra copy', 'extra copies') ?? 'Exact copies of the same photo',
+      value: unscanned ? undefined : formatBytes(bytes.duplicates),
       tone: 'blue',
-      href: { pathname: '/review/[kind]', params: { kind: 'duplicates' } },
+      href: review('duplicates'),
+    },
+    {
+      key: 'blurry',
+      icon: 'blur',
+      title: 'Blurry photos',
+      detail: scanned(counts.blurry, 'photo', 'photos') ?? 'Out of focus and shaken shots',
+      value: unscanned ? undefined : formatBytes(bytes.blurry),
+      tone: 'amber',
+      href: review('blurry'),
+    },
+    {
+      key: 'accidental',
+      icon: 'moon',
+      title: 'Accidental shots',
+      detail: scanned(counts.accidental, 'photo', 'photos') ?? 'Pocket shots, black and blank photos',
+      value: unscanned ? undefined : formatBytes(bytes.accidental),
+      tone: 'del',
+      href: review('accidental'),
     },
     {
       key: 'screenshots',
       icon: 'phone',
       title: 'Screenshots',
-      detail: plural(insights.counts.screenshots, 'screenshot', 'screenshots'),
-      value: formatBytes(insights.bytes.screenshots),
+      detail: plural(counts.screenshots, 'screenshot', 'screenshots'),
+      value: formatBytes(bytes.screenshots),
       tone: 'amber',
-      href: { pathname: '/review/[kind]', params: { kind: 'screenshots' } },
+      href: review('screenshots'),
     },
     {
       key: 'videos',
       icon: 'video',
       title: 'Large videos',
-      detail: `${plural(insights.counts.largeVideos, 'video', 'videos')} over 30 MB`,
-      value: formatBytes(insights.bytes.largeVideos),
+      detail: `${plural(counts.videos, 'video', 'videos')} over 30 MB`,
+      value: formatBytes(bytes.videos),
       tone: 'del',
-      href: { pathname: '/review/[kind]', params: { kind: 'videos' } },
+      href: review('videos'),
+    },
+    {
+      key: 'biggest',
+      icon: 'disk',
+      title: 'Biggest files',
+      detail: 'Your top 100 photos and videos by size',
+      value: formatBytes(bytes.biggest),
+      tone: 'blue',
+      href: review('biggest'),
+    },
+    {
+      key: 'chat',
+      icon: 'chat',
+      title: 'Chat app media',
+      detail: counts.chat ? plural(counts.chat, 'item', 'items') + ' from WhatsApp, Telegram…' : 'WhatsApp, Telegram and more',
+      value: counts.chat ? formatBytes(bytes.chat) : undefined,
+      tone: 'keep',
+      href: review('chat'),
+    },
+    {
+      key: 'downloads',
+      icon: 'download',
+      title: 'Downloaded media',
+      detail: counts.downloads ? plural(counts.downloads, 'item', 'items') : 'Photos and videos you downloaded',
+      value: counts.downloads ? formatBytes(bytes.downloads) : undefined,
+      tone: 'accent',
+      href: review('downloads'),
+    },
+    {
+      key: 'recordings',
+      icon: 'record',
+      title: 'Screen recordings',
+      detail: counts.recordings ? plural(counts.recordings, 'recording', 'recordings') : 'None found',
+      value: counts.recordings ? formatBytes(bytes.recordings) : undefined,
+      tone: 'del',
+      href: review('recordings'),
+    },
+    {
+      key: 'oldVideos',
+      icon: 'clock',
+      title: 'Old videos',
+      detail: counts.oldVideos ? `${plural(counts.oldVideos, 'video', 'videos')} over a year old` : 'Videos over a year old',
+      value: counts.oldVideos ? formatBytes(bytes.oldVideos) : undefined,
+      tone: 'amber',
+      href: review('oldVideos'),
     },
     {
       key: 'compress',
@@ -80,6 +138,25 @@ export default function Tools() {
       detail: 'Shrink big photos, keep the look',
       tone: 'keep',
       href: '/compress',
+    },
+  ];
+
+  const storageTools: Tool[] = [
+    {
+      key: 'apps',
+      icon: 'apps',
+      title: 'Apps',
+      detail: 'Find big and unused apps, uninstall them',
+      tone: 'blue',
+      href: '/apps',
+    },
+    {
+      key: 'files',
+      icon: 'folder',
+      title: 'Files',
+      detail: 'Large files, downloads, APKs, documents, audio',
+      tone: 'accent',
+      href: '/files',
     },
   ];
 
@@ -92,95 +169,113 @@ export default function Tools() {
         </T>
       </View>
 
-      {photos > 0 && scanned < 1 ? (
-        <Pressable accessibilityRole="button" onPress={scan.running ? undefined : startScan} style={{ marginBottom: 12 }}>
-          <Card tone="accent" style={{ gap: 8 }}>
-            <Row style={{ justifyContent: 'space-between' }}>
-              <Row gap={8}>
-                <Icon name="spark" size={16} color={c.accentText} />
-                <T variant="small" style={{ fontWeight: '700' }}>
-                  {scan.running ? 'Scanning for look-alikes…' : scanned > 0 ? 'Finish scanning new photos' : 'Scan for look-alikes'}
-                </T>
-              </Row>
-              <T variant="caption" color={c.textSec}>
-                {Math.floor(scanned * 100)}%
-              </T>
-            </Row>
-            {scan.running ? <ProgressBar value={scanned} height={5} /> : null}
-            {!scan.running ? (
-              <T variant="caption" color={c.textSec}>
-                Finds duplicates and similar shots. Runs on your phone, nothing is uploaded.
-              </T>
-            ) : null}
-          </Card>
-        </Pressable>
-      ) : null}
+      <View style={{ marginBottom: 12 }}>
+        <ScanBanner />
+      </View>
 
       <View style={{ gap: 10 }}>
-        {tools.map((t) => (
-          <Pressable
-            key={t.key}
-            accessibilityRole="button"
-            accessibilityLabel={`${t.title}. ${t.detail}${t.value ? `, ${t.value}` : ''}`}
-            onPress={() => router.push(t.href)}
-            style={({ pressed }) => ({
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 14,
-              padding: 14,
-              borderRadius: 20,
-              backgroundColor: c.surface,
-              borderWidth: 1,
-              borderColor: c.border,
-              opacity: pressed ? 0.85 : 1,
-            })}
-          >
-            <IconTile icon={t.icon} color={tones[t.tone].fg} bg={tones[t.tone].bg} size={44} />
-            <View style={{ flex: 1 }}>
-              <T variant="bodyStrong">{t.title}</T>
-              <T variant="caption" color={c.muted}>
-                {t.detail}
-              </T>
-            </View>
-            {t.value ? (
-              <T variant="small" style={{ fontWeight: '700' }}>
-                {t.value}
-              </T>
-            ) : null}
-            <Icon name="chevron" size={18} color={c.muted} />
-          </Pressable>
+        {photoTools.map((t) => (
+          <ToolRow key={t.key} tool={t} c={c} />
         ))}
 
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => router.push('/trash')}
-          style={({ pressed }) => ({
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 14,
-            padding: 14,
-            borderRadius: 20,
-            backgroundColor: c.delSoft,
-            borderWidth: 1,
-            borderColor: c.delBorder,
-            opacity: pressed ? 0.85 : 1,
-          })}
-        >
-          <IconTile icon="trash" color={c.del} bg={c.surface} size={44} />
-          <View style={{ flex: 1 }}>
-            <T variant="bodyStrong">Trash</T>
-            <T variant="caption" color={c.delText}>
-              {insights.counts.trash ? `${plural(insights.counts.trash, 'item', 'items')} waiting to be deleted` : 'Empty'}
-            </T>
-          </View>
-          {insights.counts.trash ? (
-            <T variant="small" style={{ fontWeight: '700' }}>
-              {formatBytes(insights.bytes.trash)}
-            </T>
-          ) : null}
-          <Icon name="chevron" size={18} color={c.delText} />
-        </Pressable>
+        <TrashRow c={c} count={counts.trash} bytes={bytes.trash} />
+
+        {Platform.OS === 'android' ? (
+          <>
+            <View style={{ marginTop: 14 }}>
+              <T variant="label" color={c.muted}>
+                PHONE STORAGE
+              </T>
+              <T variant="caption" color={c.muted} style={{ marginTop: 2 }}>
+                Optional. Each asks for its own permission only when you open it.
+              </T>
+            </View>
+            {storageTools.map((t) => (
+              <ToolRow key={t.key} tool={t} c={c} />
+            ))}
+          </>
+        ) : null}
       </View>
     </Screen>
+  );
+}
+
+function tonesOf(c: Palette): Record<Tone, { fg: string; bg: string }> {
+  return {
+    accent: { fg: c.accentText, bg: c.accentSoft },
+    keep: { fg: c.keep, bg: c.keepSoft },
+    amber: { fg: c.amberText, bg: c.amberSoft },
+    del: { fg: c.del, bg: c.delSoft },
+    blue: { fg: c.blue, bg: c.blueSoft },
+  };
+}
+
+const ToolRow = memo(function ToolRow({ tool: t, c }: { tool: Tool; c: Palette }) {
+  const tone = tonesOf(c)[t.tone];
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${t.title}. ${t.detail}${t.value ? `, ${t.value}` : ''}`}
+      onPress={() => router.push(t.href)}
+      style={({ pressed }) => ({
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 14,
+        padding: 14,
+        borderRadius: 20,
+        backgroundColor: c.surface,
+        borderWidth: 1,
+        borderColor: c.border,
+        opacity: pressed ? 0.85 : 1,
+      })}
+    >
+      <IconTile icon={t.icon} color={tone.fg} bg={tone.bg} size={44} />
+      <View style={{ flex: 1 }}>
+        <T variant="bodyStrong">{t.title}</T>
+        <T variant="caption" color={c.muted} numberOfLines={2}>
+          {t.detail}
+        </T>
+      </View>
+      {t.value ? (
+        <T variant="small" style={{ fontWeight: '700' }}>
+          {t.value}
+        </T>
+      ) : null}
+      <Icon name="chevron" size={18} color={c.muted} />
+    </Pressable>
+  );
+});
+
+function TrashRow({ c, count, bytes }: { c: Palette; count: number; bytes: number }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={() => router.push('/trash')}
+      style={({ pressed }) => ({
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 14,
+        padding: 14,
+        borderRadius: 20,
+        backgroundColor: c.delSoft,
+        borderWidth: 1,
+        borderColor: c.delBorder,
+        opacity: pressed ? 0.85 : 1,
+      })}
+    >
+      <IconTile icon="trash" color={c.del} bg={c.surface} size={44} />
+      <View style={{ flex: 1 }}>
+        <T variant="bodyStrong">Trash</T>
+        <T variant="caption" color={c.delText}>
+          {count ? `${plural(count, 'item', 'items')} waiting to be deleted` : 'Empty'}
+        </T>
+      </View>
+      {count ? (
+        <T variant="small" style={{ fontWeight: '700' }}>
+          {formatBytes(bytes)}
+        </T>
+      ) : null}
+      <Icon name="chevron" size={18} color={c.delText} />
+    </Pressable>
   );
 }

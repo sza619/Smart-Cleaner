@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Linking, View } from 'react-native';
 
-import { useStore } from '@/lib/store';
+import { useActions, useLibrary } from '@/lib/store';
 import { useTheme } from '@/lib/theme';
 import { Icon, type IconName } from './Icon';
 import { Button, IconTile, Screen, T } from './ui';
@@ -14,7 +14,8 @@ const FEATURES: { icon: IconName; title: string; body: string; tone: 'accent' | 
 
 export function Onboarding() {
   const c = useTheme();
-  const { access, requestAccess, setOnboarded } = useStore();
+  const { access } = useLibrary();
+  const { requestAccess, setOnboarded } = useActions();
   const [busy, setBusy] = useState(false);
   const denied = access === 'denied';
   const hasAccess = access === 'granted' || access === 'limited';

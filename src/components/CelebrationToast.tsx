@@ -3,14 +3,15 @@ import { Pressable, View } from 'react-native';
 import Animated, { FadeInUp, FadeOutUp } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { useStore } from '@/lib/store';
+import { useActions, useSessionInfo } from '@/lib/store';
 import { useTheme } from '@/lib/theme';
 import { Icon, type IconName } from './Icon';
 import { T, useHaptics } from './ui';
 
 /** Shows unlocked badges, level-ups and quest completions one at a time. */
 export function CelebrationToast() {
-  const { celebrations, dismissCelebration } = useStore();
+  const { celebrations } = useSessionInfo();
+  const { dismissCelebration } = useActions();
   const c = useTheme();
   const insets = useSafeAreaInsets();
   const haptic = useHaptics();

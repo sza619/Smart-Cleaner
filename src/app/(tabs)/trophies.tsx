@@ -4,13 +4,13 @@ import { Icon } from '@/components/Icon';
 import { Card, IconTile, ProgressBar, Row, Screen, T } from '@/components/ui';
 import { dayKey, formatBytes, formatCount, formatDate } from '@/lib/format';
 import { BADGES, levelInfo, liveStreak } from '@/lib/gamification';
-import { useStore } from '@/lib/store';
+import { usePersisted } from '@/lib/store';
 import { fonts, useTheme } from '@/lib/theme';
 import { useNow } from '@/lib/useNow';
 
 export default function Trophies() {
   const c = useTheme();
-  const { state } = useStore();
+  const state = usePersisted();
   const { width } = useWindowDimensions();
   const now = useNow();
   const s = state.stats;
