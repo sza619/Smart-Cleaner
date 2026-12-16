@@ -1,10 +1,8 @@
 name: Android APK
 
+# Manual only (Actions tab -> Android APK -> Run workflow), to save Actions minutes.
 on:
   workflow_dispatch:
-  push:
-    branches: [claude/stoic-curie-4opo45]
-    paths-ignore: ['**.md']
 
 permissions:
   contents: write
