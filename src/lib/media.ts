@@ -1,0 +1,248 @@
+import { File } from 'expo-file-system';
+import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
+import {
+  Album,
+  Asset,
+  AssetField,
+  MediaSubtype,
+  MediaType,
+  Query,
+  getPermissionsAsync,
+  presentPermissionsPicker,
+  requestPermissionsAsync,
+  type AssetMetadata,
+  type PermissionResponse,
+} from 'expo-media-library';
+import { Platform } from 'react-native';
+
+import { base64ToBytes, fingerprintPng, type Fingerprint } from './hash';
+import type { LibItem } from './types';
+
+export type Access = 'unknown' | 'granted' | 'limited' | 'denied' | 'undetermined';
+
+const GRANULAR = ['photo', 'video'] as const;
+
+function toAccess(r: PermissionResponse): Access {
+  if (r.granted) return r.accessPrivileges === 'limited' ? 'limited' : 'granted';
+  if (r.accessPrivileges === 'limited') return 'limited';
+  // Not granted: we can still show the system prompt while the OS allows asking.
+  return r.canAskAgain ? 'undetermined' : 'denied';
+}
+
+export async function checkAccess(): Promise<Access> {
+  try {
+    return toAccess(await getPermissionsAsync(false, [...GRANULAR]));
+  } catch {
+    return 'denied';
+  }
+}
+
+export async function requestAccess(): Promise<Access> {
+  try {
+    return toAccess(await requestPermissionsAsync(false, [...GRANULAR]));
+  } catch {
+    return 'denied';
+  }
+}
+
+export async function manageLimitedAccess(): Promise<void> {
+  try {
+    await presentPermissionsPicker(['photo', 'video']);
+  } catch {
+    // Not available on this OS version.
+  }
+}
+
+const SCREENSHOT_NAME = /^(screenshot|screen_shot|screen shot|scr_|capture d|bildschirmfoto|captura)/i;
+
+async function androidScreenshotIds(): Promise<Set<string>> {
+  const ids = new Set<string>();
+  try {
+    const albums = await Album.getAlbumsMetadata();
+    for (const meta of albums) {
+      if (!/screenshot/i.test(meta.title)) continue;
+      const assets = await new Query().album(new Album(meta.id)).exeForMetadata();
+      for (const a of assets) ids.add(String(a.id));
+    }
+  } catch {
+    // Fall back to filename matching only.
+  }
+  return ids;
+}
+
+function toItem(m: AssetMetadata, shotIds: Set<string>): LibItem | null {
+  if (m.mediaType !== MediaType.IMAGE && m.mediaType !== MediaType.VIDEO) return null;
+  const id = String(m.id);
+  const filename = m.filename ?? '';
+  const subtypes = m.mediaSubtypes ?? [];
+  const created = m.creationTime ?? m.modificationTime ?? 0;
+  const kind = m.mediaType === MediaType.VIDEO ? 'video' : 'photo';
+  const screenshot =
+    kind === 'photo' &&
+    (subtypes.includes(MediaSubtype.SCREENSHOT) || shotIds.has(id) || (Platform.OS === 'android' && SCREENSHOT_NAME.test(filename)));
+  return {
+    id,
+    kind,
+    filename,
+    width: m.width ?? 0,
+    height: m.height ?? 0,
+    duration: m.duration ?? 0,
+    created,
+    modified: m.modificationTime ?? created,
+    screenshot,
+    live: subtypes.includes(MediaSubtype.LIVE_PHOTO),
+  };
+}
+
+/** Reads metadata for every photo and video the app can access, newest first. */
+export async function loadLibrary(): Promise<LibItem[]> {
+  const [metas, shotIds] = await Promise.all([
+    new Query()
+      .within(AssetField.MEDIA_TYPE, [MediaType.IMAGE, MediaType.VIDEO])
+      .orderBy({ key: AssetField.CREATION_TIME, ascending: false })
+      .exeForMetadata(),
+    Platform.OS === 'android' ? androidScreenshotIds() : Promise.resolve(new Set<string>()),
+  ]);
+  const items: LibItem[] = [];
+  const seen = new Set<string>();
+  for (const m of metas) {
+    const it = toItem(m, shotIds);
+    if (it && !seen.has(it.id)) {
+      seen.add(it.id);
+      items.push(it);
+    }
+  }
+  items.sort((a, b) => b.created - a.created);
+  return items;
+}
+
+/**
+ * Exact file size in bytes, or null when it cannot be read cheaply
+ * (for example iCloud-only items on iOS, which would need a download).
+ */
+export async function exactSize(item: LibItem): Promise<number | null> {
+  try {
+    const asset = new Asset(item.id);
+    if (Platform.OS === 'ios') {
+      if (await asset.getIsInCloud()) return null;
+      // Slow-motion videos are exported on the fly to resolve a URI; skip them.
+      if (item.kind === 'video') {
+        const subtypes = await asset.getMediaSubtypes();
+        if (subtypes.includes(MediaSubtype.HIGH_FRAME_RATE)) return null;
+      }
+    }
+    const uri = await asset.getUri();
+    if (!uri || !uri.startsWith('file:')) return null;
+    const size = new File(uri).size;
+    return typeof size === 'number' && size > 0 ? size : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Deletes assets from the device. The OS shows its own confirmation dialog
+ * (iOS always, Android 11+). Resolves to false if the user cancelled.
+ */
+export async function deleteAssets(ids: string[]): Promise<boolean> {
+  if (ids.length === 0) return true;
+  try {
+    await Asset.delete(ids.map((id) => new Asset(id)));
+    return true;
+  } catch (e) {
+    console.warn('Delete failed or was cancelled', e);
+    return false;
+  }
+}
+
+/** Returns which of `ids` still exist on the device. */
+export async function stillExisting(ids: string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  await Promise.all(
+    ids.map(async (id) => {
+      try {
+        await new Asset(id).getMediaType();
+        out.add(id);
+      } catch {
+        // gone
+      }
+    })
+  );
+  return out;
+}
+
+function safeDelete(uri: string | undefined) {
+  if (!uri) return;
+  try {
+    const f = new File(uri);
+    if (f.exists) f.delete();
+  } catch {
+    // ignore
+  }
+}
+
+/** Visual fingerprint of a photo, computed from a tiny downscaled copy. */
+export async function fingerprint(item: LibItem): Promise<Fingerprint | null> {
+  let outUri: string | undefined;
+  const ctx = ImageManipulator.manipulate(item.id, { maxWidth: 96, maxHeight: 96 });
+  try {
+    ctx.resize({ width: 32, height: 32 });
+    const img = await ctx.renderAsync();
+    try {
+      const res = await img.saveAsync({ format: SaveFormat.PNG, base64: true });
+      outUri = res.uri;
+      if (!res.base64) return null;
+      return fingerprintPng(base64ToBytes(res.base64));
+    } finally {
+      img.release();
+    }
+  } catch {
+    return null;
+  } finally {
+    ctx.release();
+    safeDelete(outUri);
+  }
+}
+
+export type CompressLevel = 'low' | 'medium' | 'high';
+
+export const COMPRESS_PRESETS: Record<CompressLevel, { label: string; maxSide: number; quality: number }> = {
+  low: { label: 'Low', maxSide: 4096, quality: 0.85 },
+  medium: { label: 'Medium', maxSide: 3072, quality: 0.7 },
+  high: { label: 'High', maxSide: 2048, quality: 0.55 },
+};
+
+export type CompressResult = { uri: string; bytes: number; width: number; height: number };
+
+/** Re-encodes a photo as JPEG into the cache directory. Caller must clean up `uri`. */
+export async function compressPhoto(item: LibItem, level: CompressLevel): Promise<CompressResult> {
+  const preset = COMPRESS_PRESETS[level];
+  const longest = Math.max(item.width, item.height);
+  const ctx = ImageManipulator.manipulate(item.id);
+  try {
+    if (longest > preset.maxSide) {
+      if (item.width >= item.height) ctx.resize({ width: preset.maxSide });
+      else ctx.resize({ height: preset.maxSide });
+    }
+    const img = await ctx.renderAsync();
+    try {
+      const res = await img.saveAsync({ format: SaveFormat.JPEG, compress: preset.quality });
+      const bytes = new File(res.uri).size ?? 0;
+      return { uri: res.uri, bytes, width: res.width, height: res.height };
+    } finally {
+      img.release();
+    }
+  } finally {
+    ctx.release();
+  }
+}
+
+export function discardTemp(uri: string | null | undefined) {
+  safeDelete(uri ?? undefined);
+}
+
+/** Saves a file into the photo library and returns the new asset id. */
+export async function saveToLibrary(fileUri: string): Promise<string> {
+  const asset = await Asset.create(fileUri);
+  return asset.id;
+}

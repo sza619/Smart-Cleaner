@@ -1,0 +1,71 @@
+export type MediaKind = 'photo' | 'video';
+
+/** One photo or video from the device library, as indexed by the app. */
+export type LibItem = {
+  /** Native asset id. iOS: "ph://<localIdentifier>". Android: a content:// URI. Also usable as an image source. */
+  id: string;
+  kind: MediaKind;
+  filename: string;
+  width: number;
+  height: number;
+  /** Duration in milliseconds (videos only). */
+  duration: number;
+  /** Capture time in ms since epoch (falls back to modification time). */
+  created: number;
+  modified: number;
+  screenshot: boolean;
+  /** True when the item is a live photo (iOS). */
+  live: boolean;
+};
+
+export type Decision = 'keep' | 'trash' | 'fav';
+
+export type TrashEntry = {
+  id: string;
+  /** Size in bytes (exact when known, otherwise an estimate). */
+  bytes: number;
+  addedAt: number;
+};
+
+export type ThemePref = 'system' | 'light' | 'dark';
+
+export type Settings = {
+  theme: ThemePref;
+  sessionSize: number;
+  haptics: boolean;
+};
+
+export type Stats = {
+  xp: number;
+  reviewed: number;
+  kept: number;
+  trashed: number;
+  favorited: number;
+  /** Items actually removed from the device. */
+  deleted: number;
+  bytesFreed: number;
+  sessions: number;
+  decksCompleted: number;
+  screenshotsCleared: number;
+  groupsCleaned: number;
+  compressed: number;
+  streak: number;
+  bestStreak: number;
+  /** Day key of last activity. */
+  lastActiveDay: string | null;
+  todayKey: string | null;
+  todayReviewed: number;
+  questClaimedDay: string | null;
+};
+
+export type PersistedState = {
+  version: 1;
+  decisions: Record<string, Decision>;
+  trash: TrashEntry[];
+  stats: Stats;
+  badges: Record<string, number>;
+  settings: Settings;
+  /** Deck keys that have already granted their completion reward. */
+  completedDecks: string[];
+  onboarded: boolean;
+};
