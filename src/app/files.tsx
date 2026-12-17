@@ -436,6 +436,17 @@ function ScanHero({ job }: { job: FileScanView }) {
   const c = useTheme();
   const st = job.status;
   const phase = st?.phase ?? 'idle';
+  if (st && !st.running && st.startedAt > 0) {
+    // Stopped before the first results were saved.
+    return (
+      <EmptyState
+        icon="folder"
+        title="Scan stopped"
+        body="Nothing was changed. Start again whenever you like; it runs in the background."
+        action={<Button label="Scan files" icon="refresh" onPress={job.start} />}
+      />
+    );
+  }
   return (
     <Animated.View entering={FadeIn.duration(250)} style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 18, paddingHorizontal: 8 }}>
       <PulseOrb icon="folder" active={!!st?.running} />
