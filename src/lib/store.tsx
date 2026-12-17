@@ -56,9 +56,13 @@ export type ScanState = {
 
 type StoredPrint = Fingerprint & { m: number };
 
-/** True when a stored fingerprint is missing, out of date, or from an older app version. */
-export function needsPrint(p: StoredPrint | undefined, item: LibItem): boolean {
-  return !p || p.m !== item.modified || p.b === undefined;
+/**
+ * True when a photo needs (re)scanning. Fingerprints from older app versions lack brightness
+ * and contrast; they still work for duplicates and similar photos, so they are only redone
+ * for a quality scan (blurry and accidental shots).
+ */
+export function needsPrint(p: StoredPrint | undefined, item: LibItem, quality = false): boolean {
+  return !p || p.m !== item.modified || (quality && p.b === undefined);
 }
 
 export type SessionSummary = {
@@ -90,7 +94,8 @@ export type Actions = {
   updateSettings: (patch: Partial<Settings>) => void;
   setOnboarded: () => void;
   resetProgress: () => void;
-  startScan: () => void;
+  /** With `quality`, also redoes older fingerprints that lack brightness and contrast. */
+  startScan: (opts?: { quality?: boolean }) => void;
   stopScan: () => void;
   /** While on, the scan uses a single worker so the UI (for example swiping) stays smooth. */
   setScanThrottled: (on: boolean) => void;
@@ -507,10 +512,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setLastSession(null);
   }, [commit]);
 
-  const startScan = useCallback(() => {
+  const startScan = useCallback((opts?: { quality?: boolean }) => {
     if (scanRunning.current) return;
     const token = ++scanToken.current;
-    const todo = libraryRef.current.filter((i) => i.kind === 'photo' && needsPrint(printsRef.current[i.id], i));
+    const quality = opts?.quality === true;
+    const todo = libraryRef.current.filter((i) => i.kind === 'photo' && needsPrint(printsRef.current[i.id], i, quality));
     const totalPhotos = libraryRef.current.filter((i) => i.kind === 'photo').length;
     const already = totalPhotos - todo.length;
     if (todo.length === 0) {

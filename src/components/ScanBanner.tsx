@@ -55,7 +55,7 @@ function ScanBannerImpl({ whileRunningOnly = false }: { whileRunningOnly?: boole
   }
 
   return (
-    <Pressable accessibilityRole="button" onPress={startScan}>
+    <Pressable accessibilityRole="button" onPress={() => startScan()}>
       <Card tone="accent" style={{ gap: 6, paddingVertical: 12 }}>
         <Row style={{ justifyContent: 'space-between' }}>
           <Row gap={8} style={{ flex: 1 }}>

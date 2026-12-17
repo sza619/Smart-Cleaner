@@ -37,8 +37,10 @@ export type Insights = {
   lists: Record<ListKind, LibItem[]>;
   bytes: Record<ListKind | 'duplicates' | 'similar' | 'largeVideos' | 'total' | 'trash', number>;
   counts: Record<ListKind | 'duplicates' | 'similar' | 'largeVideos' | 'trash', number>;
-  /** Share of photos with an up-to-date fingerprint (0..1). */
+  /** Share of photos with a fingerprint (0..1): enough for duplicates and similar photos. */
   scannedFraction: number;
+  /** Share of photos whose fingerprint includes brightness and contrast (blurry, accidental). */
+  qualityFraction: number;
 };
 
 /** Removes trashed items from groups and drops groups that no longer have a choice to make. */
@@ -72,6 +74,7 @@ type Base = {
   videos: LibItem[];
   photoCount: number;
   scanned: number;
+  qualityScanned: number;
 };
 
 const InsightsContext = createContext<Insights | null>(null);
@@ -109,11 +112,13 @@ export function InsightsProvider({ children }: { children: ReactNode }) {
     const videos: LibItem[] = [];
     let photoCount = 0;
     let scanned = 0;
+    let qualityScanned = 0;
     for (const i of items) {
       const p = prints[i.id];
       if (i.kind === 'photo') {
         photoCount++;
-        if (p && p.b !== undefined) scanned++;
+        if (p) scanned++;
+        if (p && p.b !== undefined) qualityScanned++;
       }
       if (inTrash.has(i.id)) continue;
       if (i.screenshot) plain.screenshots.push(i);
@@ -135,6 +140,7 @@ export function InsightsProvider({ children }: { children: ReactNode }) {
       videos,
       photoCount,
       scanned,
+      qualityScanned,
     };
   }, [items, prints, rawGroups, trash, now]);
 
@@ -209,6 +215,7 @@ export function InsightsProvider({ children }: { children: ReactNode }) {
         trash: liveTrash.length,
       },
       scannedFraction: base.photoCount ? base.scanned / base.photoCount : 1,
+      qualityFraction: base.photoCount ? base.qualityScanned / base.photoCount : 1,
     };
   }, [base, items, sizeOf, trash, byId, library.status, now]);
 

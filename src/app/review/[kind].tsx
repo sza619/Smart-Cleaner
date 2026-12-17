@@ -29,6 +29,8 @@ type Meta = {
   sort: SortKey;
   /** Needs the look-alike scan. */
   scan?: boolean;
+  /** Needs brightness and contrast (a quality scan). */
+  quality?: boolean;
   /** Mostly videos: shown in two columns with sizes. */
   wide?: boolean;
   /** Group items by folder with filter chips. */
@@ -79,6 +81,7 @@ export const REVIEW_META: Record<Kind, Meta> = {
     hint: 'Nothing is ticked: some soft photos are on purpose. Tap the ones to remove.',
     sort: 'newest',
     scan: true,
+    quality: true,
   },
   accidental: {
     title: 'Accidental shots',
@@ -88,6 +91,7 @@ export const REVIEW_META: Record<Kind, Meta> = {
     hint: 'Nothing is ticked: night photos can look dark. Tap the ones to remove.',
     sort: 'newest',
     scan: true,
+    quality: true,
   },
   biggest: {
     title: 'Biggest files',
@@ -164,8 +168,9 @@ export default function Review() {
   useEffect(() => {
     if (!meta.scan || autoStarted.current || library.status !== 'ready') return;
     autoStarted.current = true;
-    if (insights.scannedFraction < 1) startScan();
-  }, [meta.scan, library.status, insights.scannedFraction, startScan]);
+    const fraction = meta.quality ? insights.qualityFraction : insights.scannedFraction;
+    if (fraction < 1) startScan({ quality: !!meta.quality });
+  }, [meta.scan, meta.quality, library.status, insights.scannedFraction, insights.qualityFraction, startScan]);
 
   const now = useNow();
 
@@ -290,7 +295,7 @@ export default function Review() {
   const cols = grouped ? 3 : meta.wide ? 2 : 3;
   const size = Math.floor((width - 40 - (grouped ? 28 : 0) - GAP * (cols - 1)) / cols);
   const total = grouped ? groups.length : flat.length;
-  const notScanned = !!meta.scan && insights.scannedFraction === 0;
+  const notScanned = !!meta.scan && (meta.quality ? insights.qualityFraction : insights.scannedFraction) === 0;
 
   const subtitle = total
     ? grouped
@@ -400,7 +405,7 @@ export default function Review() {
   );
 
   const empty = (
-    <ReviewEmpty icon={meta.icon} notScanned={notScanned} scanTool={!!meta.scan} title={meta.empty} body={meta.emptyBody} onScan={startScan} />
+    <ReviewEmpty icon={meta.icon} notScanned={notScanned} scanTool={!!meta.scan} title={meta.empty} body={meta.emptyBody} onScan={() => startScan({ quality: !!meta.quality })} />
   );
 
   return (
