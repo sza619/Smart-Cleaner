@@ -80,6 +80,11 @@ jest.mock('expo-image-manipulator', () => ({
   SaveFormat: { PNG: 'png', JPEG: 'jpeg' },
 }));
 
+// Progress screens use shared values and animated styles (see reanimatedMock for why it's ours).
+// expo-router's test helpers re-mock Reanimated from 'react-native-reanimated/mock', so both point here.
+jest.mock('react-native-reanimated', () => jest.requireActual('./reanimatedMock'));
+jest.mock('react-native-reanimated/mock', () => jest.requireActual('./reanimatedMock'));
+
 jest.mock('@expo-google-fonts/space-grotesk', () => ({
   useFonts: () => [true, null],
   SpaceGrotesk_600SemiBold: 1,
@@ -135,6 +140,9 @@ describe('app smoke test', () => {
       ['/review/recordings', /Screen recordings/],
       ['/review/oldVideos', /Old videos/],
       ['/review/screenshots', /Screenshots/],
+      ['/review/similar', /Similar photos/],
+      ['/review/duplicates', /Duplicates/],
+      ['/compressing', /Nothing is being compressed/],
       ['/compress', /Compress photos/],
       ['/trash', /Trash/],
       ['/apps', /Apps/],

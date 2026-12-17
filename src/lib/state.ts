@@ -23,7 +23,7 @@ export type Celebration = {
   subtitle: string;
 };
 
-export const DEFAULT_SETTINGS: Settings = { theme: 'system', sessionSize: 20, haptics: true, videoMuted: true, sorts: {}, appsOptIn: false, filesOptIn: false };
+export const DEFAULT_SETTINGS: Settings = { theme: 'system', sessionSize: 20, haptics: true, videoMuted: true, sorts: {}, appsOptIn: false, filesOptIn: false, compressLevel: 'medium', compressBest: false };
 
 const SORT_KEYS = new Set(['largest', 'smallest', 'newest', 'oldest']);
 
@@ -58,8 +58,12 @@ export function initialState(): PersistedState {
     settings: { ...DEFAULT_SETTINGS, sorts: {} },
     completedDecks: [],
     onboarded: false,
+    compressedOutputs: [],
   };
 }
+
+/** At most this many compressed outputs are remembered (oldest are dropped). */
+export const MAX_COMPRESSED_OUTPUTS = 20000;
 
 /** Accepts anything read from disk and returns a valid state, filling in defaults. */
 export function sanitizeState(raw: unknown): PersistedState {
@@ -106,6 +110,8 @@ export function sanitizeState(raw: unknown): PersistedState {
     sorts: {},
     appsOptIn: s.appsOptIn === true,
     filesOptIn: s.filesOptIn === true,
+    compressLevel: s.compressLevel === 'low' || s.compressLevel === 'high' ? s.compressLevel : 'medium',
+    compressBest: s.compressBest === true,
   };
   if (s.sorts && typeof s.sorts === 'object') {
     for (const [k, v] of Object.entries(s.sorts)) if (typeof v === 'string' && SORT_KEYS.has(v)) settings.sorts[k] = v as SortKey;
@@ -123,6 +129,9 @@ export function sanitizeState(raw: unknown): PersistedState {
     settings,
     completedDecks: Array.isArray(r.completedDecks) ? r.completedDecks.filter((x) => typeof x === 'string') : [],
     onboarded: r.onboarded === true,
+    compressedOutputs: Array.isArray(r.compressedOutputs)
+      ? r.compressedOutputs.filter((x) => typeof x === 'string').slice(-MAX_COMPRESSED_OUTPUTS)
+      : [],
   };
 }
 
@@ -242,6 +251,19 @@ export function applyBulkTrash(
   return finalize(prev, { ...prev, stats, trash, decisions });
 }
 
+/** Remembers photos created by compression, and counts them for XP and badges. */
+export function applyCompressedOutputs(prev: PersistedState, newIds: string[]): Result {
+  if (newIds.length === 0) return { state: prev, celebrations: [] };
+  let r: Result = { state: prev, celebrations: [] };
+  const celebrations: Celebration[] = [];
+  for (let i = 0; i < newIds.length; i++) {
+    r = applyCompressed(r.state);
+    celebrations.push(...r.celebrations);
+  }
+  const outputs = [...r.state.compressedOutputs, ...newIds].slice(-MAX_COMPRESSED_OUTPUTS);
+  return { state: { ...r.state, compressedOutputs: outputs }, celebrations };
+}
+
 /** Takes items back out of the trash; they count as kept so they do not show up again. */
 export function applyRestore(prev: PersistedState, ids: string[]): PersistedState {
   const set = new Set(ids);
@@ -303,5 +325,5 @@ export function applyReset(prev: PersistedState): PersistedState {
   const base = initialState();
   const decisions: Record<string, Decision> = {};
   for (const t of prev.trash) decisions[t.id] = 'trash';
-  return { ...base, settings: prev.settings, onboarded: prev.onboarded, trash: prev.trash, decisions };
+  return { ...base, settings: prev.settings, onboarded: prev.onboarded, trash: prev.trash, decisions, compressedOutputs: prev.compressedOutputs };
 }

@@ -16,7 +16,7 @@ import {
 import { Platform } from 'react-native';
 
 import { base64ToBytes, fingerprintPng, type Fingerprint } from './hash';
-import type { LibItem, MediaSource } from './types';
+import type { CompressLevel, LibItem, MediaSource } from './types';
 
 export type Access = 'unknown' | 'granted' | 'limited' | 'denied' | 'undetermined';
 
@@ -271,7 +271,7 @@ export async function fingerprint(item: LibItem): Promise<Fingerprint | null> {
   }
 }
 
-export type CompressLevel = 'low' | 'medium' | 'high';
+export type { CompressLevel } from './types';
 
 export const COMPRESS_PRESETS: Record<CompressLevel, { label: string; maxSide: number; quality: number }> = {
   low: { label: 'Low', maxSide: 4096, quality: 0.85 },

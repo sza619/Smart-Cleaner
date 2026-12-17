@@ -26,6 +26,7 @@ import {
 import {
   applyBulkTrash,
   applyCompressed,
+  applyCompressedOutputs,
   applyDecision,
   applyDeleted,
   applyReset,
@@ -88,6 +89,10 @@ export type Actions = {
   undo: (id: string) => void;
   finishSession: (summary: Omit<SessionSummary, 'xpEarned'> & { xpEarned: number }) => SessionSummary;
   trashMany: (items: LibItem[], groupsCleaned?: number) => number;
+  /** Like trashMany, for items that may not be in the loaded library (sizes given). */
+  trashEntries: (entries: { id: string; bytes: number }[]) => number;
+  /** Records photos created by compression (XP, badges, and their sets aren't offered again). */
+  recordCompressedOutputs: (newIds: string[]) => void;
   restore: (ids: string[]) => void;
   emptyTrash: (ids?: string[]) => Promise<EmptyTrashResult>;
   recordCompressed: (count?: number) => void;
@@ -127,10 +132,14 @@ const PrintsContext = createContext<Record<string, Fingerprint> | null>(null);
 const ScanContext = createContext<ScanState | null>(null);
 const SessionContext = createContext<SessionInfo | null>(null);
 
-/** Minimum time between publishing new fingerprints during a scan (regrouping is costly). */
+/**
+ * Minimum time between publishing new fingerprints during a scan. Every publish regroups the
+ * whole library, so big libraries publish less often to keep scrolling and tapping smooth.
+ */
 const PRINT_PUBLISH_MS = 2500;
-/** Exact sizes arriving in a burst are applied together. */
-const SIZE_FLUSH_MS = 250;
+const printPublishMs = (photos: number) => Math.max(PRINT_PUBLISH_MS, Math.min(8000, photos / 3));
+/** Exact sizes arriving in a burst are applied together (each batch recomputes totals app-wide). */
+const SIZE_FLUSH_MS = 700;
 
 
 
@@ -420,6 +429,28 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [bytesFor, commit]
   );
 
+  const trashEntries = useCallback(
+    (entries: { id: string; bytes: number }[]) => {
+      const before = stateRef.current.trash.length;
+      const r = applyBulkTrash(
+        stateRef.current,
+        entries.map((e) => ({ id: e.id, bytes: sizesRef.current[e.id] ?? e.bytes })),
+        0
+      );
+      commit(r.state, r.celebrations);
+      return r.state.trash.length - before;
+    },
+    [commit]
+  );
+
+  const recordCompressedOutputs = useCallback(
+    (newIds: string[]) => {
+      const r = applyCompressedOutputs(stateRef.current, newIds);
+      commit(r.state, r.celebrations);
+    },
+    [commit]
+  );
+
   const restore = useCallback(
     (ids: string[]) => {
       commit(applyRestore(stateRef.current, ids));
@@ -531,6 +562,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     let finished = 0;
     let pending = 0;
     let lastPublish = Date.now();
+    const publishEvery = printPublishMs(totalPhotos);
     const publish = () => {
       pending = 0;
       lastPublish = Date.now();
@@ -557,7 +589,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           pending++;
         }
         finished++;
-        if (pending >= 40 && Date.now() - lastPublish >= PRINT_PUBLISH_MS) publish();
+        if (pending >= 40 && Date.now() - lastPublish >= publishEvery) publish();
         if (finished % 10 === 0 || finished === todo.length) report();
       }
     };
@@ -612,6 +644,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       undo,
       finishSession,
       trashMany,
+      trashEntries,
+      recordCompressedOutputs,
       restore,
       emptyTrash,
       recordCompressed,
@@ -632,6 +666,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       undo,
       finishSession,
       trashMany,
+      trashEntries,
+      recordCompressedOutputs,
       restore,
       emptyTrash,
       recordCompressed,

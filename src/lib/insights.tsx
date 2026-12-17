@@ -43,12 +43,16 @@ export type Insights = {
   qualityFraction: number;
 };
 
-/** Removes trashed items from groups and drops groups that no longer have a choice to make. */
-export function pruneGroups(groups: Group[], hidden: Set<string>): Group[] {
+/**
+ * Removes trashed items from groups and drops groups that no longer have a choice to make.
+ * Groups made (almost) only of compressed copies were already dealt with, so they're dropped too.
+ */
+export function pruneGroups(groups: Group[], hidden: Set<string>, compressed?: Set<string>): Group[] {
   const out: Group[] = [];
   for (const g of groups) {
     const ids = g.ids.filter((id) => !hidden.has(id));
     if (ids.length < 2) continue;
+    if (compressed && compressed.size && ids.filter((id) => !compressed.has(id)).length <= 1) continue;
     const best = ids.includes(g.best) ? g.best : ids[0];
     out.push({ key: g.key, best, ids: [best, ...ids.filter((x) => x !== best)] });
   }
@@ -65,6 +69,29 @@ export function isBlurry(p: Fingerprint | undefined): boolean {
   if (!p || p.b === undefined) return false;
   if (isAccidental(p)) return false;
   return p.s < BLUR_SHARPNESS;
+}
+
+/**
+ * The `k` largest items not in `skip`, largest first. Keeps a small sorted buffer instead of
+ * sorting the whole library, which matters with tens of thousands of photos.
+ */
+export function topBySize(items: LibItem[], skip: Set<string>, sizeOf: (i: LibItem) => number, k: number): LibItem[] {
+  const top: { i: LibItem; s: number }[] = [];
+  for (const i of items) {
+    if (skip.has(i.id)) continue;
+    const s = sizeOf(i);
+    if (top.length === k && s <= top[k - 1].s) continue;
+    let lo = 0;
+    let hi = top.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (top[mid].s >= s) lo = mid + 1;
+      else hi = mid;
+    }
+    top.splice(lo, 0, { i, s });
+    if (top.length > k) top.pop();
+  }
+  return top.map((x) => x.i);
 }
 
 type Base = {
@@ -91,6 +118,7 @@ export function InsightsProvider({ children }: { children: ReactNode }) {
   const items = library.items;
   const now = useNow();
   const trash = state.trash;
+  const outputs = state.compressedOutputs;
 
   const rawGroups = useMemo(
     () => ({ duplicates: findDuplicates(items, prints), similar: findSimilar(items, prints) }),
@@ -133,26 +161,22 @@ export function InsightsProvider({ children }: { children: ReactNode }) {
       if (i.source === 'chat') plain.chat.push(i);
       else if (i.source === 'download') plain.downloads.push(i);
     }
+    const compressed = new Set(outputs);
     return {
       duplicates: pruneGroups(rawGroups.duplicates, inTrash),
-      similar: pruneGroups(rawGroups.similar, inTrash),
+      similar: pruneGroups(rawGroups.similar, inTrash, compressed),
       plain,
       videos,
       photoCount,
       scanned,
       qualityScanned,
     };
-  }, [items, prints, rawGroups, trash, now]);
+  }, [items, prints, rawGroups, trash, outputs, now]);
 
   const value = useMemo<Insights>(() => {
     const largeVideos = base.videos.filter((v) => sizeOf(v) >= LARGE_VIDEO_BYTES).sort((a, b) => sizeOf(b) - sizeOf(a));
     const inTrash = new Set(trash.map((t) => t.id));
-    const biggest = items
-      .filter((i) => !inTrash.has(i.id))
-      .map((i) => ({ i, s: sizeOf(i) }))
-      .sort((a, b) => b.s - a.s)
-      .slice(0, BIGGEST_COUNT)
-      .map((x) => x.i);
+    const biggest = topBySize(items, inTrash, sizeOf, BIGGEST_COUNT);
     const lists: Record<ListKind, LibItem[]> = { ...base.plain, videos: largeVideos, biggest };
 
     const extras = (groups: Group[]) => {

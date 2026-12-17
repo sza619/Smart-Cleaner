@@ -38,6 +38,9 @@ export type TrashEntry = {
 
 export type ThemePref = 'system' | 'light' | 'dark';
 
+/** How strongly photos are compressed. */
+export type CompressLevel = 'low' | 'medium' | 'high';
+
 /** How a list of items is ordered. */
 export type SortKey = 'largest' | 'smallest' | 'newest' | 'oldest';
 
@@ -53,6 +56,10 @@ export type Settings = {
   appsOptIn: boolean;
   /** The user opted in to the Files tool (Android). */
   filesOptIn: boolean;
+  /** Last compression level used for similar shots. */
+  compressLevel: CompressLevel;
+  /** Also compress the best shot of each set (otherwise it stays untouched). */
+  compressBest: boolean;
 };
 
 export type Stats = {
@@ -88,4 +95,6 @@ export type PersistedState = {
   /** Deck keys that have already granted their completion reward. */
   completedDecks: string[];
   onboarded: boolean;
+  /** Photos the app created by compressing others; their sets aren't offered again. */
+  compressedOutputs: string[];
 };

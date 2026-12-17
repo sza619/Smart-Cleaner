@@ -1,13 +1,16 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, FlatList, Pressable, ScrollView, useWindowDimensions, View } from 'react-native';
 import Animated, { FadeInDown, FadeOutUp } from 'react-native-reanimated';
 
+import { CompressionBanner } from '@/components/CompressionBanner';
+import { CompressSheet, type CompressPlan } from '@/components/CompressSheet';
 import { Icon, type IconName } from '@/components/Icon';
 import { ScanBanner } from '@/components/ScanBanner';
 import { SelectThumb } from '@/components/SelectThumb';
 import { SortBar, useSort } from '@/components/SortBar';
 import { Button, Card, EmptyState, Header, Row, Screen, T, useHaptics } from '@/components/ui';
+import { useCompression } from '@/lib/compression';
 import { formatBytes, formatCount } from '@/lib/format';
 import type { Group } from '@/lib/grouping';
 import { OLD_SCREENSHOT_MS, useInsights, type ListKind } from '@/lib/insights';
@@ -162,6 +165,10 @@ export default function Review() {
   const [folder, setFolder] = useState<string | null>(null);
   const [sort, setSort] = useSort(`review:${kind}`, meta.sort);
   const grouped = kind === 'duplicates' || kind === 'similar';
+  /** Similar shots can be compressed instead of (or as well as) trashed. */
+  const canCompress = kind === 'similar';
+  const compression = useCompression();
+  const [sheet, setSheet] = useState<{ scope: 'one' | 'all'; groups: Group[] } | null>(null);
 
   // Scan-based tools need fingerprints: start (or resume) the scan once when this screen opens.
   const autoStarted = useRef(false);
@@ -292,6 +299,32 @@ export default function Review() {
     commitTrash();
   };
 
+  const openCompressAll = () => {
+    haptic('light');
+    setSheet({ scope: 'all', groups });
+  };
+
+  const openCompressSet = useCallback(
+    (g: Group) => {
+      haptic('light');
+      setSheet({ scope: 'one', groups: [g] });
+    },
+    [haptic]
+  );
+
+  const startCompression = (plan: CompressPlan) => {
+    setSheet(null);
+    const ok = compression.start({ trash: plan.trash, groupsCleaned: plan.sets, items: plan.items, level: plan.level });
+    if (!ok) {
+      Alert.alert('Already compressing', 'Wait for the current compression to finish, then try again.');
+      return;
+    }
+    haptic('success');
+    setOverrides(new Map());
+    if (plan.items.length) router.push('/compressing');
+    else setMoved({ count: plan.trash.length, bytes: plan.trash.reduce((a, i) => a + sizeOf(i), 0) });
+  };
+
   const cols = grouped ? 3 : meta.wide ? 2 : 3;
   const size = Math.floor((width - 40 - (grouped ? 28 : 0) - GAP * (cols - 1)) / cols);
   const total = grouped ? groups.length : flat.length;
@@ -306,6 +339,7 @@ export default function Review() {
   const header = (
     <View style={{ gap: 10, marginBottom: 12 }}>
       {meta.scan ? <ScanBanner whileRunningOnly /> : null}
+      {canCompress ? <CompressionBanner /> : null}
       {moved ? (
         <Animated.View entering={FadeInDown} exiting={FadeOutUp}>
           <Pressable accessibilityRole="button" onPress={() => router.push('/trash')}>
@@ -366,28 +400,19 @@ export default function Review() {
   );
 
   const renderGroup = useCallback(
-    ({ item: g }: { item: Group }) => {
-      const items = g.ids.map((id) => byId.get(id)).filter((x): x is LibItem => !!x);
-      const extra = items.reduce((a, it) => a + (it.id === g.best ? 0 : sizeOf(it)), 0);
-      return (
-        <Card style={{ padding: 14, gap: 10 }}>
-          <Row style={{ justifyContent: 'space-between' }}>
-            <T variant="small" style={{ fontWeight: '700' }}>
-              {items.length} {kind === 'duplicates' ? 'copies' : 'shots'}
-            </T>
-            <T variant="caption" color={c.keepText}>
-              Save {formatBytes(extra)}
-            </T>
-          </Row>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: GAP }}>
-            {items.map((it) => (
-              <SelectThumb key={it.id} item={it} size={size} selected={isSel(it.id)} onToggle={toggle} best={it.id === g.best} bytes={sizeOf(it)} />
-            ))}
-          </View>
-        </Card>
-      );
-    },
-    [byId, sizeOf, kind, c.keepText, size, isSel, toggle]
+    ({ item: g }: { item: Group }) => (
+      <GroupCard
+        group={g}
+        bits={g.ids.map((id) => (isSel(id) ? '1' : '0')).join('')}
+        byId={byId}
+        sizeOf={sizeOf}
+        label={kind === 'duplicates' ? 'copies' : 'shots'}
+        size={size}
+        onToggle={toggle}
+        onCompress={canCompress && !compression.running ? openCompressSet : undefined}
+      />
+    ),
+    [byId, sizeOf, kind, size, isSel, toggle, canCompress, compression.running, openCompressSet]
   );
 
   const renderFlat = useCallback(
@@ -413,17 +438,38 @@ export default function Review() {
       padded={false}
       footer={
         total > 0 ? (
-          <Button
-            label={
-              selection.items.length
-                ? `Move ${formatCount(selection.items.length)} to trash · ${formatBytes(selection.bytes)}`
-                : 'Select items to remove'
-            }
-            kind="danger"
-            icon="trash"
-            disabled={selection.items.length === 0}
-            onPress={onTrash}
-          />
+          canCompress ? (
+            <Row gap={10}>
+              <Button
+                label={selection.items.length ? `Trash ${formatCount(selection.items.length)} · ${formatBytes(selection.bytes)}` : 'Select to trash'}
+                kind="danger"
+                icon="trash"
+                disabled={selection.items.length === 0}
+                onPress={onTrash}
+                style={{ flex: 1.5 }}
+              />
+              <Button
+                label="Compress"
+                kind="keep"
+                icon="compress"
+                disabled={compression.running}
+                onPress={openCompressAll}
+                style={{ flex: 1 }}
+              />
+            </Row>
+          ) : (
+            <Button
+              label={
+                selection.items.length
+                  ? `Move ${formatCount(selection.items.length)} to trash · ${formatBytes(selection.bytes)}`
+                  : 'Select items to remove'
+              }
+              kind="danger"
+              icon="trash"
+              disabled={selection.items.length === 0}
+              onPress={onTrash}
+            />
+          )
         ) : undefined
       }
     >
@@ -462,9 +508,97 @@ export default function Review() {
           removeClippedSubviews
         />
       )}
+      {canCompress ? (
+        <CompressSheet
+          visible={!!sheet}
+          groups={sheet?.groups ?? []}
+          scope={sheet?.scope ?? 'all'}
+          isSel={isSel}
+          byId={byId}
+          sizeOf={sizeOf}
+          onClose={() => setSheet(null)}
+          onStart={startCompression}
+        />
+      ) : null}
     </Screen>
   );
 }
+
+/**
+ * One set of look-alikes. Memoized on `bits` (which of its photos are ticked), so ticking a
+ * photo re-renders only its own set, not every set on screen.
+ */
+const GroupCard = memo(function GroupCard({
+  group: g,
+  bits,
+  byId,
+  sizeOf,
+  label,
+  size,
+  onToggle,
+  onCompress,
+}: {
+  group: Group;
+  bits: string;
+  byId: Map<string, LibItem>;
+  sizeOf: (i: LibItem) => number;
+  label: string;
+  size: number;
+  onToggle: (id: string) => void;
+  onCompress?: (g: Group) => void;
+}) {
+  const c = useTheme();
+  const items: { it: LibItem; sel: boolean }[] = [];
+  let extra = 0;
+  g.ids.forEach((id, i) => {
+    const it = byId.get(id);
+    if (!it) return;
+    items.push({ it, sel: bits[i] === '1' });
+    if (id !== g.best) extra += sizeOf(it);
+  });
+  return (
+    <Card style={{ padding: 14, gap: 10 }}>
+      <Row style={{ justifyContent: 'space-between' }}>
+        <T variant="small" style={{ fontWeight: '700' }}>
+          {items.length} {label}
+        </T>
+        <Row gap={10}>
+          <T variant="caption" color={c.keepText}>
+            Save {formatBytes(extra)}
+          </T>
+          {onCompress ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Compress this set"
+              onPress={() => onCompress(g)}
+              hitSlop={8}
+              style={({ pressed }) => ({
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 4,
+                paddingHorizontal: 10,
+                height: 26,
+                borderRadius: 13,
+                backgroundColor: c.keepSoft,
+                opacity: pressed ? 0.7 : 1,
+              })}
+            >
+              <Icon name="compress" size={12} color={c.keepText} />
+              <T variant="caption" color={c.keepText} style={{ fontWeight: '700' }}>
+                Compress
+              </T>
+            </Pressable>
+          ) : null}
+        </Row>
+      </Row>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: GAP }}>
+        {items.map(({ it, sel }) => (
+          <SelectThumb key={it.id} item={it} size={size} selected={sel} onToggle={onToggle} best={it.id === g.best} bytes={sizeOf(it)} />
+        ))}
+      </View>
+    </Card>
+  );
+});
 
 /** Empty state; only this part follows scan progress. */
 function ReviewEmpty({

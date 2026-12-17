@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, AppState, FlatList, Pressable, ScrollView, View } from 'react-native';
+import { Alert, AppState, FlatList, Pressable, ScrollView, View } from 'react-native';
+import Animated, { FadeIn, FadeInDown, FadeOutUp } from 'react-native-reanimated';
 
 import { Icon, type IconName } from '@/components/Icon';
 import { OptIn } from '@/components/OptIn';
 import { SortBar, useSort } from '@/components/SortBar';
-import { Button, EmptyState, Header, Row, Screen, T, useHaptics } from '@/components/ui';
-import { DeviceStorage, deviceStorageAvailable, type EmptyDir, type FileEntry, type FileKind, type FileScan } from '@/lib/deviceStorage';
-import { formatBytes, formatCount, formatDate } from '@/lib/format';
+import { Button, Card, EmptyState, Header, Row, Screen, T, useHaptics } from '@/components/ui';
+import { BackgroundNote, PulseOrb, SmoothBar, Stat } from '@/components/WorkProgress';
+import { DeviceStorage, deviceStorageAvailable, type EmptyDir, type FileEntry, type FileKind } from '@/lib/deviceStorage';
+import { formatEta } from '@/lib/eta';
+import { agoLabel, formatBytes, formatCount, formatDate } from '@/lib/format';
 import { sortBy } from '@/lib/sort';
 import { useActions, useSettings } from '@/lib/store';
 import { useTheme, type Palette } from '@/lib/theme';
+import { useFileScan, type FileScanView } from '@/lib/useFileScan';
 
 type Category = 'large' | 'downloads' | 'apk' | 'document' | 'archive' | 'audio' | 'empty';
 
@@ -132,37 +136,19 @@ export default function Files() {
 function FileBrowser() {
   const c = useTheme();
   const haptic = useHaptics();
-  const [scan, setScan] = useState<FileScan | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const job = useFileScan();
+  const { scan, setScan } = job;
   const [cat, setCat] = useState<Category>('large');
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [busy, setBusy] = useState(false);
   const [sort, setSort] = useSort('files', 'largest');
-
-  const [scanKey, setScanKey] = useState(0);
-
-  useEffect(() => {
-    let alive = true;
-    DeviceStorage.scanFiles().then(
-      (r) => {
-        if (!alive) return;
-        setError(null);
-        setScan(r);
-      },
-      (e) => {
-        if (alive) setError(e instanceof Error ? e.message : String(e));
-      }
-    );
-    return () => {
-      alive = false;
-    };
-  }, [scanKey]);
+  const running = !!job.status?.running;
 
   const rescan = () => {
-    setError(null);
-    setScan(null);
+    if (running) return;
+    haptic('light');
     setSelected(new Set());
-    setScanKey((k) => k + 1);
+    job.start();
   };
 
   const stats = useMemo(() => {
@@ -273,15 +259,10 @@ function FileBrowser() {
     return (
       <Screen>
         <Header title="Files" />
-        {error ? (
-          <EmptyState icon="folder" title="Couldn't read your files" body={error} action={<Button label="Try again" onPress={rescan} />} />
+        {job.loading ? null : job.error && !running ? (
+          <EmptyState icon="folder" title="Couldn't read your files" body={job.error} action={<Button label="Try again" onPress={rescan} />} />
         ) : (
-          <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 }}>
-            <ActivityIndicator color={c.accent} />
-            <T variant="small" color={c.muted}>
-              Looking through your files…
-            </T>
-          </View>
+          <ScanHero job={job} />
         )}
       </Screen>
     );
@@ -305,13 +286,20 @@ function FileBrowser() {
       <View style={{ paddingHorizontal: 20 }}>
         <Header
           title="Files"
-          subtitle={`${formatCount(scan.totalFiles)} files · ${formatBytes(scan.totalBytes)}`}
+          subtitle={`${formatCount(scan.totalFiles)} files · ${formatBytes(scan.totalBytes)}${running ? '' : ` · ${agoLabel(scan.scannedAt)}`}`}
           right={
-            <Pressable accessibilityRole="button" accessibilityLabel="Scan again" onPress={rescan} hitSlop={8}>
-              <Icon name="refresh" size={20} color={c.accentText} />
-            </Pressable>
+            running ? undefined : (
+              <Pressable accessibilityRole="button" accessibilityLabel="Scan again" onPress={rescan} hitSlop={8}>
+                <Icon name="refresh" size={20} color={c.accentText} />
+              </Pressable>
+            )
           }
         />
+        {running ? (
+          <Animated.View entering={FadeInDown} exiting={FadeOutUp} style={{ marginBottom: 10 }}>
+            <ScanStrip job={job} />
+          </Animated.View>
+        ) : null}
       </View>
       <View style={{ gap: 10, paddingBottom: 10 }}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingHorizontal: 20 }}>
@@ -433,5 +421,68 @@ function FileRow({ entry, selected, onToggle, c }: { entry: Entry; selected: boo
         </T>
       ) : null}
     </Pressable>
+  );
+}
+
+const PHASE_TEXT: Record<string, string> = {
+  idle: 'Getting ready…',
+  index: 'Reading your file index…',
+  walk: 'Checking every folder…',
+  done: 'Wrapping up…',
+};
+
+/** Full-screen progress before the first results are in. */
+function ScanHero({ job }: { job: FileScanView }) {
+  const c = useTheme();
+  const st = job.status;
+  const phase = st?.phase ?? 'idle';
+  return (
+    <Animated.View entering={FadeIn.duration(250)} style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 18, paddingHorizontal: 8 }}>
+      <PulseOrb icon="folder" active={!!st?.running} />
+      <View style={{ alignItems: 'center', gap: 4 }}>
+        <T variant="h2">{PHASE_TEXT[phase] ?? PHASE_TEXT.idle}</T>
+        <T variant="small" color={c.muted} style={{ textAlign: 'center' }}>
+          {phase === 'index'
+            ? 'This first step takes a few seconds.'
+            : job.fraction !== null
+              ? `${Math.round(job.fraction * 100)}% · ${formatEta(job.etaMs)}`
+              : 'Working out how long this takes…'}
+        </T>
+      </View>
+      <View style={{ alignSelf: 'stretch' }}>
+        <SmoothBar value={job.fraction ?? 0} indeterminate={job.fraction === null} height={10} />
+      </View>
+      <View style={{ flexDirection: 'row', alignSelf: 'stretch' }}>
+        <Stat value={formatCount(st?.checked ?? 0)} label="items checked" />
+        <Stat value={formatCount(st?.found ?? 0)} label="to review" color={c.accentText} />
+      </View>
+      <BackgroundNote />
+      {st?.running ? <Button label="Stop scanning" kind="ghost" small onPress={job.cancel} /> : null}
+    </Animated.View>
+  );
+}
+
+/** Slim progress shown above the results while a rescan (or the folder pass) runs. */
+function ScanStrip({ job }: { job: FileScanView }) {
+  const c = useTheme();
+  const st = job.status!;
+  return (
+    <Card tone="accent" style={{ gap: 8, paddingVertical: 12 }}>
+      <Row style={{ justifyContent: 'space-between' }}>
+        <T variant="small" style={{ fontWeight: '700', flex: 1 }} numberOfLines={1}>
+          {PHASE_TEXT[st.phase] ?? PHASE_TEXT.idle}
+        </T>
+        <Pressable accessibilityRole="button" accessibilityLabel="Stop scanning" onPress={job.cancel} hitSlop={10}>
+          <T variant="caption" color={c.accentText} style={{ fontWeight: '700' }}>
+            Stop
+          </T>
+        </Pressable>
+      </Row>
+      <SmoothBar value={job.fraction ?? 0} indeterminate={job.fraction === null} height={5} />
+      <T variant="caption" color={c.textSec} accessibilityLiveRegion="polite">
+        {formatCount(st.checked)} checked · {formatCount(st.found)} found
+        {job.fraction !== null ? ` · ${formatEta(job.etaMs)}` : ''}
+      </T>
+    </Card>
   );
 }
