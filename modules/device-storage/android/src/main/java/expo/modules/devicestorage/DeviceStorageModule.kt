@@ -28,7 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
-import java.util.ArrayDeque
+import org.json.JSONArray
 
 /**
  * Android-only helpers for the optional Apps and Files tools.
@@ -70,14 +70,103 @@ class DeviceStorageModule : Module() {
 
     Function("requestAllFilesAccess") { requestAllFilesAccess() }
 
-    AsyncFunction("scanFiles") Coroutine { ->
-      withContext(Dispatchers.IO) { scanFiles() }
+    // The scan runs in the background (with a progress notification) and survives the screen
+    // closing. Progress arrives as "onWork" events; the result is read with readFileScan().
+    Function("startFileScan") { BackgroundWork.startFileScan(context) }
+
+    Function("cancelFileScan") { BackgroundWork.cancelFileScan() }
+
+    Function("getFileScanStatus") { BackgroundWork.fileScanMap() }
+
+    /** The last scan's result as JSON, or null if there's none yet. */
+    AsyncFunction("readFileScan") Coroutine { ->
+      withContext(Dispatchers.IO) {
+        val f = FileScanner.resultFile(context)
+        if (f.exists()) f.readText() else null
+      }
     }
 
     AsyncFunction("deleteFiles") Coroutine { paths: List<String> ->
       withContext(Dispatchers.IO) { deleteFiles(paths) }
     }
+
+    // ---- Compression -------------------------------------------------------
+
+    /**
+     * Compresses photos one by one in the background. `itemsJson` is a JSON array of
+     * { id, set, bytes } in the order to process (one set after another).
+     */
+    Function("startCompression") { itemsJson: String, maxSide: Int, quality: Int, worthIt: Double ->
+      val arr = JSONArray(itemsJson)
+      val items = ArrayList<CompressItem>(arr.length())
+      for (i in 0 until arr.length()) {
+        val o = arr.getJSONObject(i)
+        items.add(CompressItem(o.getString("id"), o.optString("set", ""), o.optLong("bytes", 0L)))
+      }
+      BackgroundWork.startCompression(context, items, CompressOptions(maxSide, quality, worthIt))
+    }
+
+    Function("cancelCompression") { BackgroundWork.cancelCompression() }
+
+    /** Saves a compressed file (file:// URI) next to its original, keeping EXIF and date taken. */
+    AsyncFunction("saveCompressedCopy") Coroutine { fileUri: String, sourceId: String ->
+      withContext(Dispatchers.IO) {
+        val path = Uri.parse(fileUri).path ?: throw IllegalArgumentException("Not a file URI")
+        // Work on a private copy: EXIF is written into the file before it's saved.
+        val tmp = File(context.cacheDir, "copy-${System.nanoTime()}.jpg")
+        try {
+          File(path).copyTo(tmp, overwrite = true)
+          Compressor(context, emptyList(), CompressOptions(0, 0, 0.0)) {}.saveCopy(sourceId, tmp)
+            ?: throw IllegalStateException("Couldn't save the compressed copy")
+        } finally {
+          tmp.delete()
+        }
+      }
+    }
+
+    Function("getCompressionStatus") { BackgroundWork.compressMap() }
+
+    /** Results finished since the last call, as a JSON array (each is returned once). */
+    AsyncFunction("takeCompressionResults") Coroutine { ->
+      withContext(Dispatchers.IO) { Compressor.takeResults(context).toString() }
+    }
+
+    // ---- Notifications -----------------------------------------------------
+
+    Function("hasNotificationPermission") { hasNotificationPermission() }
+
+    Function("requestNotificationPermission") { requestNotificationPermission() }
+
+    Events("onWork")
+
+    OnCreate {
+      BackgroundWork.listeners.add(listener)
+    }
+
+    OnDestroy {
+      BackgroundWork.listeners.remove(listener)
+    }
   }
+
+  private val listener: (String, Map<String, Any?>) -> Unit = { kind, body ->
+    try {
+      sendEvent("onWork", body + mapOf("kind" to kind))
+    } catch (ignored: Throwable) {
+      // The JS runtime is gone (reload); the next one registers its own listener.
+    }
+  }
+
+  /** Shows Android's notification prompt (Android 13+). Returns false when no prompt was shown. */
+  private fun requestNotificationPermission(): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || hasNotificationPermission()) return false
+    val activity = appContext.currentActivity ?: return false
+    activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
+    return true
+  }
+
+  private fun hasNotificationPermission(): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+      context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
   // ---------------------------------------------------------------------------
   // Shared
@@ -275,84 +364,6 @@ class DeviceStorageModule : Module() {
     return true
   }
 
-  private fun kindOf(ext: String): String = when (ext) {
-    "apk", "apks", "xapk", "apkm" -> "apk"
-    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "odt", "ods", "odp", "rtf", "epub" -> "document"
-    "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz" -> "archive"
-    "mp3", "m4a", "aac", "wav", "ogg", "opus", "amr", "flac", "wma" -> "audio"
-    "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "dng" -> "image"
-    "mp4", "mkv", "mov", "avi", "webm", "3gp", "m4v" -> "video"
-    else -> "other"
-  }
-
-  /**
-   * Walks shared storage and returns the files worth reviewing (installers, documents, archives,
-   * audio, anything large, anything in Downloads) plus empty folders. Android/data and Android/obb
-   * are skipped: apps keep private data there and Android doesn't allow access.
-   */
-  private fun scanFiles(): Map<String, Any?> {
-    val root = Environment.getExternalStorageDirectory()
-    val rootPath = root.absolutePath
-    val skip = setOf("$rootPath/Android/data", "$rootPath/Android/obb")
-    val downloads = File(root, Environment.DIRECTORY_DOWNLOADS).absolutePath
-    val entries = ArrayList<Map<String, Any?>>()
-    val emptyDirs = ArrayList<Map<String, Any?>>()
-    var totalFiles = 0
-    var totalBytes = 0L
-
-    val stack = ArrayDeque<Pair<File, Int>>()
-    stack.push(root to 0)
-    while (stack.isNotEmpty()) {
-      val (dir, depth) = stack.pop()
-      val children = dir.listFiles() ?: continue
-      if (children.isEmpty() && depth >= 2 && !dir.absolutePath.startsWith("$rootPath/Android")) {
-        emptyDirs.add(mapOf("path" to dir.absolutePath, "name" to dir.name, "modified" to dir.lastModified().toDouble()))
-        continue
-      }
-      for (f in children) {
-        val path = f.absolutePath
-        if (path in skip) continue
-        if (f.isDirectory) {
-          if (depth < 40 && !isSymlink(f)) stack.push(f to depth + 1)
-          continue
-        }
-        val size = f.length()
-        totalFiles++
-        totalBytes += size
-        val ext = f.extension.lowercase()
-        val kind = kindOf(ext)
-        val inDownloads = path.startsWith("$downloads/")
-        val interesting = kind == "apk" || kind == "document" || kind == "archive" || kind == "audio" ||
-          size >= LARGE_BYTES || inDownloads
-        if (!interesting) continue
-        entries.add(
-          mapOf(
-            "path" to path,
-            "name" to f.name,
-            "size" to size.toDouble(),
-            "modified" to f.lastModified().toDouble(),
-            "kind" to kind,
-            "downloads" to inDownloads,
-          )
-        )
-      }
-    }
-    entries.sortByDescending { it["size"] as Double }
-    return mapOf(
-      "files" to entries.take(MAX_ENTRIES),
-      "emptyDirs" to emptyDirs.take(MAX_EMPTY_DIRS),
-      "totalFiles" to totalFiles,
-      "totalBytes" to totalBytes.toDouble(),
-    )
-  }
-
-  /** Symlinked folders are skipped so a link loop can't make the walk endless (the depth cap is a backstop). */
-  private fun isSymlink(f: File): Boolean = try {
-    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && java.nio.file.Files.isSymbolicLink(f.toPath())
-  } catch (e: Exception) {
-    true
-  }
-
   /** Deletes files (and empty folders) inside shared storage only. */
   private fun deleteFiles(paths: List<String>): Map<String, Any?> {
     val root = Environment.getExternalStorageDirectory().canonicalPath
@@ -388,13 +399,34 @@ class DeviceStorageModule : Module() {
         // Not critical.
       }
     }
+    pruneSavedScan(paths.toSet() - failed.toSet())
     return mapOf("deleted" to deleted, "bytes" to bytes.toDouble(), "failed" to failed)
+  }
+
+  /** Drops deleted paths from the saved scan, so they don't come back the next time the screen opens. */
+  private fun pruneSavedScan(gone: Set<String>) {
+    if (gone.isEmpty()) return
+    val f = FileScanner.resultFile(context)
+    if (!f.exists()) return
+    try {
+      val json = org.json.JSONObject(f.readText())
+      for (key in arrayOf("files", "emptyDirs")) {
+        val arr = json.optJSONArray(key) ?: continue
+        val kept = JSONArray()
+        for (i in 0 until arr.length()) {
+          val o = arr.getJSONObject(i)
+          if (o.optString("path") !in gone) kept.put(o)
+        }
+        json.put(key, kept)
+      }
+      writeAtomically(f, json.toString())
+    } catch (e: Exception) {
+      // The next scan rewrites it anyway.
+    }
   }
 
   companion object {
     private const val REQUEST_STORAGE = 7311
-    private const val LARGE_BYTES = 50L * 1024 * 1024
-    private const val MAX_ENTRIES = 5000
-    private const val MAX_EMPTY_DIRS = 500
+    private const val REQUEST_NOTIFICATIONS = 7312
   }
 }

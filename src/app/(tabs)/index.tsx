@@ -4,6 +4,7 @@ import { useMemo } from 'react';
 import { ActivityIndicator, Pressable, View } from 'react-native';
 
 import { Icon, type IconName } from '@/components/Icon';
+import { CompressionBanner } from '@/components/CompressionBanner';
 import { ScanBanner } from '@/components/ScanBanner';
 import { StorageRing } from '@/components/StorageRing';
 import { Button, Card, IconButton, IconTile, ProgressBar, Row, Screen, T } from '@/components/ui';
@@ -122,6 +123,7 @@ export default function Home() {
       </Card>
 
       <View style={{ marginTop: 10 }}>
+        <CompressionBanner />
         <ScanBanner />
       </View>
 

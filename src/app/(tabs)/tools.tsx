@@ -3,6 +3,7 @@ import { memo } from 'react';
 import { Platform, Pressable, View } from 'react-native';
 
 import { Icon, type IconName } from '@/components/Icon';
+import { CompressionBanner } from '@/components/CompressionBanner';
 import { ScanBanner } from '@/components/ScanBanner';
 import { IconTile, Screen, T } from '@/components/ui';
 import { formatBytes, formatCount } from '@/lib/format';
@@ -170,6 +171,7 @@ export default function Tools() {
       </View>
 
       <View style={{ marginBottom: 12 }}>
+        <CompressionBanner />
         <ScanBanner />
       </View>
 

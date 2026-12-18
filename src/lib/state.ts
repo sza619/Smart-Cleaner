@@ -3,6 +3,7 @@ import {
   DAILY_QUEST_TARGET,
   XP,
   badgeById,
+  keepEarnedBadges,
   levelInfo,
   newBadges,
   touchStreak,
@@ -23,7 +24,7 @@ export type Celebration = {
   subtitle: string;
 };
 
-export const DEFAULT_SETTINGS: Settings = { theme: 'system', sessionSize: 20, haptics: true, videoMuted: true, sorts: {}, appsOptIn: false, filesOptIn: false };
+export const DEFAULT_SETTINGS: Settings = { theme: 'system', sessionSize: 20, haptics: true, videoMuted: true, sorts: {}, appsOptIn: false, filesOptIn: false, compressLevel: 'medium', compressBest: false };
 
 const SORT_KEYS = new Set(['largest', 'smallest', 'newest', 'oldest']);
 
@@ -58,8 +59,12 @@ export function initialState(): PersistedState {
     settings: { ...DEFAULT_SETTINGS, sorts: {} },
     completedDecks: [],
     onboarded: false,
+    compressedOutputs: [],
   };
 }
+
+/** At most this many compressed outputs are remembered (oldest are dropped). */
+export const MAX_COMPRESSED_OUTPUTS = 20000;
 
 /** Accepts anything read from disk and returns a valid state, filling in defaults. */
 export function sanitizeState(raw: unknown): PersistedState {
@@ -78,11 +83,15 @@ export function sanitizeState(raw: unknown): PersistedState {
     for (const t of r.trash) {
       if (t && typeof t.id === 'string' && !seen.has(t.id)) {
         seen.add(t.id);
-        trash.push({
+        const entry: TrashEntry = {
           id: t.id,
           bytes: Number.isFinite(t.bytes) ? Math.max(0, t.bytes) : 0,
           addedAt: Number.isFinite(t.addedAt) ? t.addedAt : Date.now(),
-        });
+        };
+        if (typeof t.xp === 'number' && Number.isFinite(t.xp)) entry.xp = Math.max(0, t.xp);
+        if (typeof t.groups === 'number' && Number.isFinite(t.groups)) entry.groups = Math.max(0, t.groups);
+        if (t.swiped === true) entry.swiped = true;
+        trash.push(entry);
       }
     }
   }
@@ -106,6 +115,8 @@ export function sanitizeState(raw: unknown): PersistedState {
     sorts: {},
     appsOptIn: s.appsOptIn === true,
     filesOptIn: s.filesOptIn === true,
+    compressLevel: s.compressLevel === 'low' || s.compressLevel === 'high' ? s.compressLevel : 'medium',
+    compressBest: s.compressBest === true,
   };
   if (s.sorts && typeof s.sorts === 'object') {
     for (const [k, v] of Object.entries(s.sorts)) if (typeof v === 'string' && SORT_KEYS.has(v)) settings.sorts[k] = v as SortKey;
@@ -123,6 +134,9 @@ export function sanitizeState(raw: unknown): PersistedState {
     settings,
     completedDecks: Array.isArray(r.completedDecks) ? r.completedDecks.filter((x) => typeof x === 'string') : [],
     onboarded: r.onboarded === true,
+    compressedOutputs: Array.isArray(r.compressedOutputs)
+      ? r.compressedOutputs.filter((x) => typeof x === 'string').slice(-MAX_COMPRESSED_OUTPUTS)
+      : [],
   };
 }
 
@@ -184,7 +198,7 @@ export function applyDecision(
   }
   const trash =
     decision === 'trash' && !prev.trash.some((t) => t.id === id)
-      ? [...prev.trash, { id, bytes, addedAt: now }]
+      ? [...prev.trash, { id, bytes, addedAt: now, swiped: true }]
       : prev.trash;
   const next: PersistedState = { ...prev, stats, trash, decisions: { ...prev.decisions, [id]: decision } };
   return finalize(prev, next, extra);
@@ -236,18 +250,68 @@ export function applyBulkTrash(
     favorited,
     trashed: s.trashed + fresh.length,
     groupsCleaned: s.groupsCleaned + groupsCleaned,
-    xp: s.xp + fresh.length + groupsCleaned * XP.groupCleaned,
+    xp: s.xp + fresh.length * XP.bulkTrash + groupsCleaned * XP.groupCleaned,
   };
-  const trash = [...prev.trash, ...fresh.map((e) => ({ id: e.id, bytes: e.bytes, addedAt: now }))];
+  // Each entry remembers its share of the XP and cleaned groups, so restoring it takes them back.
+  const share = fresh.length ? 1 / fresh.length : 0;
+  const trash = [
+    ...prev.trash,
+    ...fresh.map((e) => ({
+      id: e.id,
+      bytes: e.bytes,
+      addedAt: now,
+      xp: 1 + groupsCleaned * XP.groupCleaned * share,
+      groups: groupsCleaned * share,
+    })),
+  ];
   return finalize(prev, { ...prev, stats, trash, decisions });
 }
 
-/** Takes items back out of the trash; they count as kept so they do not show up again. */
+/** Remembers photos created by compression, and counts them for XP and badges. */
+export function applyCompressedOutputs(prev: PersistedState, newIds: string[]): Result {
+  if (newIds.length === 0) return { state: prev, celebrations: [] };
+  let r: Result = { state: prev, celebrations: [] };
+  const celebrations: Celebration[] = [];
+  for (let i = 0; i < newIds.length; i++) {
+    r = applyCompressed(r.state);
+    celebrations.push(...r.celebrations);
+  }
+  const outputs = [...r.state.compressedOutputs, ...newIds].slice(-MAX_COMPRESSED_OUTPUTS);
+  return { state: { ...r.state, compressedOutputs: outputs }, celebrations };
+}
+
+/**
+ * Takes items back out of the trash; they count as kept so they do not show up again.
+ * The XP, trash count and cleaned groups they earned are taken back, and badges whose goal is
+ * no longer met are removed, so trashing and restoring can't be used to farm levels.
+ */
 export function applyRestore(prev: PersistedState, ids: string[]): PersistedState {
   const set = new Set(ids);
+  const restored = prev.trash.filter((t) => set.has(t.id));
   const decisions = { ...prev.decisions };
   for (const id of ids) decisions[id] = 'keep';
-  return { ...prev, decisions, trash: prev.trash.filter((t) => !set.has(t.id)) };
+  const s = prev.stats;
+  let xp = 0;
+  let groups = 0;
+  let swiped = 0;
+  for (const t of restored) {
+    if (t.swiped) {
+      // A swipe still counts as reviewed: it becomes a keep instead of a trash.
+      xp += XP.trash - XP.keep;
+      swiped++;
+    } else {
+      xp += t.xp ?? XP.bulkTrash;
+      groups += t.groups ?? 0;
+    }
+  }
+  const stats: Stats = {
+    ...s,
+    xp: Math.max(0, Math.round(s.xp - xp)),
+    trashed: Math.max(0, s.trashed - restored.length),
+    kept: s.kept + swiped,
+    groupsCleaned: Math.max(0, Math.round(s.groupsCleaned - groups)),
+  };
+  return { ...prev, stats, decisions, trash: prev.trash.filter((t) => !set.has(t.id)), badges: keepEarnedBadges(prev.badges, stats) };
 }
 
 /** Records items that were really deleted from the device. */
@@ -303,5 +367,5 @@ export function applyReset(prev: PersistedState): PersistedState {
   const base = initialState();
   const decisions: Record<string, Decision> = {};
   for (const t of prev.trash) decisions[t.id] = 'trash';
-  return { ...base, settings: prev.settings, onboarded: prev.onboarded, trash: prev.trash, decisions };
+  return { ...base, settings: prev.settings, onboarded: prev.onboarded, trash: prev.trash, decisions, compressedOutputs: prev.compressedOutputs };
 }

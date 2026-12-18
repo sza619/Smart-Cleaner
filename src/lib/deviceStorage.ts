@@ -43,6 +43,44 @@ export type FileScan = { files: FileEntry[]; emptyDirs: EmptyDir[]; totalFiles: 
 
 export type DeleteResult = { deleted: number; bytes: number; failed: string[] };
 
+/** A saved file scan. `complete` is false while only the quick index pass has finished. */
+export type SavedFileScan = FileScan & { scannedAt: number; complete: boolean };
+
+export type FileScanStatus = {
+  running: boolean;
+  /** "index": reading the system's file index; "walk": checking every folder; "done". */
+  phase: 'idle' | 'index' | 'walk' | 'done';
+  /** Files and folders checked so far, and roughly how many there are. */
+  checked: number;
+  estimate: number;
+  /** Files found worth reviewing. */
+  found: number;
+  startedAt: number;
+};
+
+export type CompressStatus = {
+  running: boolean;
+  done: number;
+  total: number;
+  setsDone: number;
+  sets: number;
+  /** Bytes saved so far. */
+  saved: number;
+  /** Asset id of the photo being worked on. */
+  current: string | null;
+  currentSet: string | null;
+  startedAt: number;
+};
+
+export type CompressOutcome =
+  | { id: string; status: 'ok'; newId: string; before: number; after: number; width: number; height: number }
+  | { id: string; status: 'skipped'; before: number; after: number }
+  | { id: string; status: 'failed'; error: string };
+
+export type WorkEvent =
+  | (FileScanStatus & { kind: 'fileScan'; finished?: boolean; cancelled?: boolean; error?: string | null })
+  | (CompressStatus & { kind: 'compress'; finished?: boolean; cancelled?: boolean; error?: string | null });
+
 type Native = {
   hasUsageAccess(): boolean;
   openUsageAccessSettings(): boolean;
@@ -52,8 +90,19 @@ type Native = {
   openAppInfo(packageName: string): boolean;
   hasAllFilesAccess(): boolean;
   requestAllFilesAccess(): boolean;
-  scanFiles(): Promise<FileScan>;
+  startFileScan(): boolean;
+  cancelFileScan(): void;
+  getFileScanStatus(): FileScanStatus;
+  readFileScan(): Promise<string | null>;
   deleteFiles(paths: string[]): Promise<DeleteResult>;
+  startCompression(itemsJson: string, maxSide: number, quality: number, worthIt: number): boolean;
+  cancelCompression(): void;
+  saveCompressedCopy(fileUri: string, sourceId: string): Promise<string>;
+  getCompressionStatus(): CompressStatus;
+  takeCompressionResults(): Promise<string>;
+  hasNotificationPermission(): boolean;
+  requestNotificationPermission(): boolean;
+  addListener(event: 'onWork', cb: (e: WorkEvent) => void): { remove: () => void };
 };
 
 const native: Native | null = Platform.OS === 'android' ? requireOptionalNativeModule<Native>('DeviceStorage') : null;
@@ -69,9 +118,50 @@ export const DeviceStorage = {
   openAppInfo: (pkg: string) => native?.openAppInfo(pkg) ?? false,
   hasAllFilesAccess: () => native?.hasAllFilesAccess() ?? false,
   requestAllFilesAccess: () => native?.requestAllFilesAccess() ?? false,
-  scanFiles: async (): Promise<FileScan> => (native ? native.scanFiles() : { files: [], emptyDirs: [], totalFiles: 0, totalBytes: 0 }),
   deleteFiles: async (paths: string[]): Promise<DeleteResult> =>
     native ? native.deleteFiles(paths) : { deleted: 0, bytes: 0, failed: paths },
+};
+
+/** Long jobs that run natively in the background with a progress notification (Android). */
+export const BackgroundWork = {
+  available: native !== null && typeof native.startCompression === 'function',
+  startFileScan: () => native?.startFileScan() ?? false,
+  cancelFileScan: () => native?.cancelFileScan(),
+  fileScanStatus: (): FileScanStatus | null => native?.getFileScanStatus() ?? null,
+  async readFileScan(): Promise<SavedFileScan | null> {
+    const raw = native ? await native.readFileScan() : null;
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as SavedFileScan;
+    } catch {
+      return null;
+    }
+  },
+  startCompression: (items: { id: string; set: string; bytes: number }[], maxSide: number, quality: number, worthIt: number) =>
+    native?.startCompression(JSON.stringify(items), maxSide, quality, worthIt) ?? false,
+  cancelCompression: () => native?.cancelCompression(),
+  /** Saves a compressed file next to its original (same folder, EXIF, date). Null where unsupported. */
+  saveCompressedCopy: async (fileUri: string, sourceId: string): Promise<string | null> =>
+    native && typeof native.saveCompressedCopy === 'function' ? native.saveCompressedCopy(fileUri, sourceId) : null,
+  compressionStatus: (): CompressStatus | null => native?.getCompressionStatus() ?? null,
+  async takeCompressionResults(): Promise<CompressOutcome[]> {
+    if (!native) return [];
+    try {
+      return JSON.parse(await native.takeCompressionResults()) as CompressOutcome[];
+    } catch {
+      return [];
+    }
+  },
+  /** Asks for notification permission once (Android 13+), so background progress is visible. */
+  askForNotifications: () => {
+    if (!native || native.hasNotificationPermission()) return;
+    native.requestNotificationPermission();
+  },
+  subscribe(cb: (e: WorkEvent) => void): () => void {
+    if (!native) return () => {};
+    const sub = native.addListener('onWork', cb);
+    return () => sub.remove();
+  },
 };
 
 /** Total storage an app uses (code + data), or -1 when unknown. */
