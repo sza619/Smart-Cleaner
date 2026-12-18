@@ -3,6 +3,7 @@ import {
   DAILY_QUEST_TARGET,
   XP,
   badgeById,
+  keepEarnedBadges,
   levelInfo,
   newBadges,
   touchStreak,
@@ -82,11 +83,15 @@ export function sanitizeState(raw: unknown): PersistedState {
     for (const t of r.trash) {
       if (t && typeof t.id === 'string' && !seen.has(t.id)) {
         seen.add(t.id);
-        trash.push({
+        const entry: TrashEntry = {
           id: t.id,
           bytes: Number.isFinite(t.bytes) ? Math.max(0, t.bytes) : 0,
           addedAt: Number.isFinite(t.addedAt) ? t.addedAt : Date.now(),
-        });
+        };
+        if (typeof t.xp === 'number' && Number.isFinite(t.xp)) entry.xp = Math.max(0, t.xp);
+        if (typeof t.groups === 'number' && Number.isFinite(t.groups)) entry.groups = Math.max(0, t.groups);
+        if (t.swiped === true) entry.swiped = true;
+        trash.push(entry);
       }
     }
   }
@@ -193,7 +198,7 @@ export function applyDecision(
   }
   const trash =
     decision === 'trash' && !prev.trash.some((t) => t.id === id)
-      ? [...prev.trash, { id, bytes, addedAt: now }]
+      ? [...prev.trash, { id, bytes, addedAt: now, swiped: true }]
       : prev.trash;
   const next: PersistedState = { ...prev, stats, trash, decisions: { ...prev.decisions, [id]: decision } };
   return finalize(prev, next, extra);
@@ -245,9 +250,20 @@ export function applyBulkTrash(
     favorited,
     trashed: s.trashed + fresh.length,
     groupsCleaned: s.groupsCleaned + groupsCleaned,
-    xp: s.xp + fresh.length + groupsCleaned * XP.groupCleaned,
+    xp: s.xp + fresh.length * XP.bulkTrash + groupsCleaned * XP.groupCleaned,
   };
-  const trash = [...prev.trash, ...fresh.map((e) => ({ id: e.id, bytes: e.bytes, addedAt: now }))];
+  // Each entry remembers its share of the XP and cleaned groups, so restoring it takes them back.
+  const share = fresh.length ? 1 / fresh.length : 0;
+  const trash = [
+    ...prev.trash,
+    ...fresh.map((e) => ({
+      id: e.id,
+      bytes: e.bytes,
+      addedAt: now,
+      xp: 1 + groupsCleaned * XP.groupCleaned * share,
+      groups: groupsCleaned * share,
+    })),
+  ];
   return finalize(prev, { ...prev, stats, trash, decisions });
 }
 
@@ -264,12 +280,38 @@ export function applyCompressedOutputs(prev: PersistedState, newIds: string[]): 
   return { state: { ...r.state, compressedOutputs: outputs }, celebrations };
 }
 
-/** Takes items back out of the trash; they count as kept so they do not show up again. */
+/**
+ * Takes items back out of the trash; they count as kept so they do not show up again.
+ * The XP, trash count and cleaned groups they earned are taken back, and badges whose goal is
+ * no longer met are removed, so trashing and restoring can't be used to farm levels.
+ */
 export function applyRestore(prev: PersistedState, ids: string[]): PersistedState {
   const set = new Set(ids);
+  const restored = prev.trash.filter((t) => set.has(t.id));
   const decisions = { ...prev.decisions };
   for (const id of ids) decisions[id] = 'keep';
-  return { ...prev, decisions, trash: prev.trash.filter((t) => !set.has(t.id)) };
+  const s = prev.stats;
+  let xp = 0;
+  let groups = 0;
+  let swiped = 0;
+  for (const t of restored) {
+    if (t.swiped) {
+      // A swipe still counts as reviewed: it becomes a keep instead of a trash.
+      xp += XP.trash - XP.keep;
+      swiped++;
+    } else {
+      xp += t.xp ?? XP.bulkTrash;
+      groups += t.groups ?? 0;
+    }
+  }
+  const stats: Stats = {
+    ...s,
+    xp: Math.max(0, Math.round(s.xp - xp)),
+    trashed: Math.max(0, s.trashed - restored.length),
+    kept: s.kept + swiped,
+    groupsCleaned: Math.max(0, Math.round(s.groupsCleaned - groups)),
+  };
+  return { ...prev, stats, decisions, trash: prev.trash.filter((t) => !set.has(t.id)), badges: keepEarnedBadges(prev.badges, stats) };
 }
 
 /** Records items that were really deleted from the device. */

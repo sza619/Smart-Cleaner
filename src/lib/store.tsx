@@ -317,6 +317,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const appSub = AppState.addEventListener('change', (s) => {
       if (s === 'active') reloadLibrary();
       else {
+        // Save scan progress made since the last publish too, so nothing is redone after a restart or update.
+        if (scanRunning.current) printsWriter.schedule(printsRef.current);
         stateWriter.flush();
         sizesWriter.flush();
         printsWriter.flush();

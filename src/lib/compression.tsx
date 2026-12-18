@@ -20,8 +20,6 @@ export type CompressSummary = {
   skipped: number;
   failed: number;
   saved: number;
-  /** Ticked photos moved to the trash before compressing. */
-  trashedFirst: number;
   cancelled: boolean;
 };
 
@@ -35,10 +33,10 @@ export type CompressionState = {
 
 type CompressionApi = CompressionState & {
   /**
-   * Moves `trash` to the app trash first, then compresses `items` one set after another.
-   * Returns false if a job is already running or there is nothing to do.
+   * Compresses `items` one after another (set after set). Each original goes to the app trash once
+   * its smaller copy is saved. Returns false if a job is already running or there is nothing to do.
    */
-  start: (opts: { trash: LibItem[]; groupsCleaned: number; items: CompressJobItem[]; level: CompressLevel }) => boolean;
+  start: (opts: { items: CompressJobItem[]; level: CompressLevel }) => boolean;
   cancel: () => void;
   dismiss: () => void;
 };
@@ -54,12 +52,12 @@ const APPLY_EVERY_MS = 1500;
  * applied the next time it opens. Elsewhere it runs in JS while the app is open.
  */
 export function CompressionProvider({ children }: { children: ReactNode }) {
-  const { trashMany, trashEntries, recordCompressedOutputs, reloadLibrary } = useActions();
+  const { trashEntries, recordCompressedOutputs, reloadLibrary } = useActions();
   const [status, setStatus] = useState<CompressStatus | null>(() => BackgroundWork.compressionStatus());
   const [etaMs, setEtaMs] = useState<number | null>(null);
   const [summary, setSummary] = useState<CompressSummary | null>(null);
   const eta = useRef(createEtaEstimator(0.2));
-  const totals = useRef({ compressed: 0, skipped: 0, failed: 0, saved: 0, trashedFirst: 0 });
+  const totals = useRef({ compressed: 0, skipped: 0, failed: 0, saved: 0 });
   const lastApply = useRef(0);
   const applying = useRef<Promise<void> | null>(null);
   const jsCancel = useRef(false);
@@ -132,7 +130,7 @@ export function CompressionProvider({ children }: { children: ReactNode }) {
       // Leftovers from a job that ended while the app wasn't running.
       BackgroundWork.takeCompressionResults().then((outcomes) => {
         if (!outcomes.length) return;
-        totals.current = { compressed: 0, skipped: 0, failed: 0, saved: 0, trashedFirst: 0 };
+        totals.current = { compressed: 0, skipped: 0, failed: 0, saved: 0 };
         const added = applyOutcomes(outcomes);
         if (added) {
           setSummary({ ...totals.current, cancelled: false });
@@ -188,7 +186,7 @@ export function CompressionProvider({ children }: { children: ReactNode }) {
           const r = await compressPhoto(job.item, level);
           try {
             if (r.bytes > 0 && r.bytes < job.bytes * WORTH_IT) {
-              const newId = await saveToLibrary(r.uri);
+              const newId = await saveToLibrary(r.uri, job.item);
               outcome = { id: job.item.id, status: 'ok', newId, before: job.bytes, after: r.bytes, width: r.width, height: r.height };
               saved += job.bytes - r.bytes;
             } else {
@@ -211,20 +209,14 @@ export function CompressionProvider({ children }: { children: ReactNode }) {
   );
 
   const start = useCallback<CompressionApi['start']>(
-    ({ trash, groupsCleaned, items, level }) => {
+    ({ items, level }) => {
       if (status?.running || jsRunning.current) return false;
-      if (!items.length && !trash.length) return false;
-      totals.current = { compressed: 0, skipped: 0, failed: 0, saved: 0, trashedFirst: 0 };
+      if (!items.length) return false;
+      totals.current = { compressed: 0, skipped: 0, failed: 0, saved: 0 };
       setSummary(null);
       eta.current.reset();
       setEtaMs(null);
-      // Step 1: what's ticked goes to the trash before any heavy work starts.
-      if (trash.length) totals.current.trashedFirst = trashMany(trash, groupsCleaned);
-      if (!items.length) {
-        setSummary({ ...totals.current, cancelled: false });
-        return true;
-      }
-      // Step 2: compress, one set after another.
+      // One photo at a time, set after set.
       const preset = COMPRESS_PRESETS[level];
       if (BackgroundWork.available) {
         BackgroundWork.askForNotifications();
@@ -242,7 +234,7 @@ export function CompressionProvider({ children }: { children: ReactNode }) {
       runInJs(items, level);
       return true;
     },
-    [status?.running, trashMany, runInJs]
+    [status?.running, runInJs]
   );
 
   const cancel = useCallback(() => {

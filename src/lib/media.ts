@@ -15,6 +15,7 @@ import {
 } from 'expo-media-library';
 import { Platform } from 'react-native';
 
+import { BackgroundWork } from './deviceStorage';
 import { base64ToBytes, fingerprintPng, type Fingerprint } from './hash';
 import type { CompressLevel, LibItem, MediaSource } from './types';
 
@@ -308,8 +309,16 @@ export function discardTemp(uri: string | null | undefined) {
   safeDelete(uri ?? undefined);
 }
 
-/** Saves a file into the photo library and returns the new asset id. */
-export async function saveToLibrary(fileUri: string): Promise<string> {
+/**
+ * Saves a compressed copy of `original` into the photo library and returns the new asset id.
+ * On Android the copy goes in the original's folder with its EXIF and date taken, so it sits in
+ * the same spot in the gallery. Elsewhere it's added to the library as a new photo.
+ */
+export async function saveToLibrary(fileUri: string, original?: LibItem): Promise<string> {
+  if (original) {
+    const id = await BackgroundWork.saveCompressedCopy(fileUri, original.id);
+    if (id) return id;
+  }
   const asset = await Asset.create(fileUri);
   return asset.id;
 }

@@ -63,7 +63,8 @@ jest.mock('expo-file-system', () => {
     get exists() { return this.uri in mockFiles; }
     get size() { return 2_500_000; }
     textSync() { if (!(this.uri in mockFiles)) throw new Error('nope'); return mockFiles[this.uri]; }
-    write(s: string) { mockFiles[this.uri] = s; }
+    write(s: string) { return new Promise<void>((r) => setTimeout(() => { mockFiles[this.uri] = s; r(); }, 0)); }
+    writeSync(s: string) { mockFiles[this.uri] = s; }
     create() { mockFiles[this.uri] = ''; }
     delete() { delete mockFiles[this.uri]; }
     moveSync(t: File) { mockFiles[t.uri] = mockFiles[this.uri]; delete mockFiles[this.uri]; }

@@ -108,6 +108,22 @@ class DeviceStorageModule : Module() {
 
     Function("cancelCompression") { BackgroundWork.cancelCompression() }
 
+    /** Saves a compressed file (file:// URI) next to its original, keeping EXIF and date taken. */
+    AsyncFunction("saveCompressedCopy") Coroutine { fileUri: String, sourceId: String ->
+      withContext(Dispatchers.IO) {
+        val path = Uri.parse(fileUri).path ?: throw IllegalArgumentException("Not a file URI")
+        // Work on a private copy: EXIF is written into the file before it's saved.
+        val tmp = File(context.cacheDir, "copy-${System.nanoTime()}.jpg")
+        try {
+          File(path).copyTo(tmp, overwrite = true)
+          Compressor(context, emptyList(), CompressOptions(0, 0, 0.0)) {}.saveCopy(sourceId, tmp)
+            ?: throw IllegalStateException("Couldn't save the compressed copy")
+        } finally {
+          tmp.delete()
+        }
+      }
+    }
+
     Function("getCompressionStatus") { BackgroundWork.compressMap() }
 
     /** Results finished since the last call, as a JSON array (each is returned once). */

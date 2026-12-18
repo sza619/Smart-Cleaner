@@ -34,6 +34,12 @@ export type TrashEntry = {
   /** Size in bytes (exact when known, otherwise an estimate). */
   bytes: number;
   addedAt: number;
+  /** XP this entry earned when trashed (taken back if it's restored). Missing in older data. */
+  xp?: number;
+  /** Share of "groups cleaned" this entry counted for (taken back if restored). */
+  groups?: number;
+  /** Trashed by a swipe (restoring turns it into a keep). */
+  swiped?: boolean;
 };
 
 export type ThemePref = 'system' | 'light' | 'dark';

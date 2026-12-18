@@ -110,7 +110,7 @@ export default function Compressing() {
       <Screen
         footer={
           <View style={{ gap: 10 }}>
-            {s.compressed + s.trashedFirst > 0 ? (
+            {s.compressed > 0 ? (
               <Button
                 label="Review in trash"
                 icon="trash"
@@ -135,9 +135,9 @@ export default function Compressing() {
           <SavedBadge bytes={s.saved} />
           <Animated.View entering={FadeInDown.delay(150)} style={{ alignSelf: 'stretch' }}>
             <Card style={{ gap: 10 }}>
-              {s.trashedFirst ? <SummaryLine icon="trash" text={`${formatCount(s.trashedFirst)} ticked photo${s.trashedFirst === 1 ? '' : 's'} moved to trash first`} /> : null}
-              <SummaryLine icon="compress" text={`${formatCount(s.compressed)} photo${s.compressed === 1 ? '' : 's'} compressed`} />
-              {s.skipped ? <SummaryLine icon="info" text={`${formatCount(s.skipped)} already small enough, left as they were`} /> : null}
+              <SummaryLine icon="compress" text={`${formatCount(s.compressed)} photo${s.compressed === 1 ? '' : 's'} compressed, saved next to the originals`} />
+              {s.compressed ? <SummaryLine icon="trash" text={`${formatCount(s.compressed)} original${s.compressed === 1 ? '' : 's'} moved to the trash`} /> : null}
+              {s.skipped ? <SummaryLine icon="info" text={`${formatCount(s.skipped)} already small enough, kept as they were`} /> : null}
               {s.failed ? <SummaryLine icon="close" text={`${formatCount(s.failed)} couldn't be opened`} /> : null}
             </Card>
           </Animated.View>

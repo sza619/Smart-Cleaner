@@ -132,6 +132,19 @@ internal class Compressor(
     }
   }
 
+  /**
+   * Saves an already compressed JPEG (made elsewhere, e.g. a preview) as a copy of `sourceId`:
+   * same folder, EXIF and date taken as the original. Returns the new photo's id, or null.
+   */
+  fun saveCopy(sourceId: String, file: File): String? {
+    val source = Uri.parse(sourceId)
+    val meta = readMeta(source)
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, bounds)
+    copyExif(source, file, bounds.outWidth, bounds.outHeight)
+    return insert(file, meta)?.toString()
+  }
+
   private fun failed(item: CompressItem, why: String) = JSONObject().put("id", item.id).put("status", "failed").put("error", why)
 
   private class Meta(val name: String, val relativePath: String?, val dateTaken: Long, val size: Long)

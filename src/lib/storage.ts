@@ -34,13 +34,15 @@ export function writeJson(name: string, value: unknown): void {
   try {
     if (tmp.exists) tmp.delete();
     tmp.create();
-    tmp.write(JSON.stringify(value));
+    // writeSync, not write: write() is async, so the move below would run before the data is
+    // on disk and leave the real file empty. That silently lost the saved scan on every write.
+    tmp.writeSync(JSON.stringify(value));
     tmp.moveSync(target, { overwrite: true });
   } catch (e) {
     // Fall back to a direct write; never throw from persistence.
     try {
       if (!target.exists) target.create();
-      target.write(JSON.stringify(value));
+      target.writeSync(JSON.stringify(value));
     } catch {
       console.warn('Failed to persist', name, e);
     }

@@ -280,23 +280,24 @@ export default function Review() {
     setMoved({ count: added, bytes: selection.bytes });
   };
 
+  /** Always asks first: moving hundreds of photos with one tap must never happen by accident. */
   const onTrash = () => {
-    if (selection.items.length === 0) return;
-    if (grouped) {
-      const whole = groups.filter((g) => g.ids.every((id) => isSel(id))).length;
-      if (whole > 0) {
-        Alert.alert(
-          'Every copy selected',
-          `In ${whole} set${whole === 1 ? '' : 's'} you ticked every photo, so no copy would be kept. Move them all to the trash anyway?`,
-          [
-            { text: 'Go back', style: 'cancel' },
-            { text: 'Move all', style: 'destructive', onPress: commitTrash },
-          ]
-        );
-        return;
-      }
-    }
-    commitTrash();
+    const n = selection.items.length;
+    if (n === 0) return;
+    const whole = grouped ? groups.filter((g) => g.ids.every((id) => isSel(id))).length : 0;
+    const what = `${formatCount(n)} ${n === 1 ? 'item' : 'items'} (${formatBytes(selection.bytes)})`;
+    const body = [
+      grouped && groups.length > 1 ? `Ticked photos across ${formatCount(groups.filter((g) => g.ids.some((id) => isSel(id))).length)} sets go to the trash.` : '',
+      whole > 0 ? `In ${formatCount(whole)} set${whole === 1 ? '' : 's'} every photo is ticked, so none of it is kept.` : '',
+      'You can restore them from the trash until you empty it.',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    haptic('warning');
+    Alert.alert(`Move ${what} to the trash?`, body, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Move to trash', style: 'destructive', onPress: commitTrash },
+    ]);
   };
 
   const openCompressAll = () => {
@@ -314,15 +315,14 @@ export default function Review() {
 
   const startCompression = (plan: CompressPlan) => {
     setSheet(null);
-    const ok = compression.start({ trash: plan.trash, groupsCleaned: plan.sets, items: plan.items, level: plan.level });
+    const ok = compression.start({ items: plan.items, level: plan.level });
     if (!ok) {
       Alert.alert('Already compressing', 'Wait for the current compression to finish, then try again.');
       return;
     }
     haptic('success');
     setOverrides(new Map());
-    if (plan.items.length) router.push('/compressing');
-    else setMoved({ count: plan.trash.length, bytes: plan.trash.reduce((a, i) => a + sizeOf(i), 0) });
+    router.push('/compressing');
   };
 
   const cols = grouped ? 3 : meta.wide ? 2 : 3;

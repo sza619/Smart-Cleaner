@@ -17,8 +17,8 @@ import { Button, Row, Segmented, T, useHaptics } from './ui';
 export type { CompressPlan };
 
 /**
- * Bottom sheet to compress similar shots, for one set or all of them: ticked photos go to the
- * trash first, then the kept ones are compressed one set at a time.
+ * Bottom sheet to compress similar shots, for one set or all of them: ticked photos (and the best
+ * shot, if chosen) are compressed one set at a time, and their originals go to the trash.
  */
 export function CompressSheet({
   visible,
@@ -55,8 +55,7 @@ export function CompressSheet({
   if (!plan) return null;
   const before = plan.items.reduce((a, i) => a + i.bytes, 0);
   const estSaved = before * (1 - EXPECTED_RATIO[level]);
-  const trashBytes = plan.trash.reduce((a, i) => a + sizeOf(i), 0);
-  const nothing = plan.items.length === 0 && plan.trash.length === 0;
+  const n = plan.items.length;
 
   return (
     <Modal visible={visible} transparent animationType="none" statusBarTranslucent onRequestClose={onClose}>
@@ -128,37 +127,34 @@ export function CompressSheet({
           </Row>
 
           <View style={{ gap: 8, backgroundColor: c.surfaceAlt, borderRadius: 16, padding: 14 }}>
-            <Step n={1} text={plan.trash.length ? `Move ${formatCount(plan.trash.length)} ticked photo${plan.trash.length === 1 ? '' : 's'} to trash · ${formatBytes(trashBytes)}` : 'No ticked photos to move to trash'} dim={!plan.trash.length} />
-            <Step
-              n={2}
-              text={
-                plan.items.length
-                  ? `Compress ${formatCount(plan.items.length)} kept photo${plan.items.length === 1 ? '' : 's'}, one set at a time · saves about ${formatBytes(estSaved)}`
-                  : best
-                    ? 'No kept photos to compress'
-                    : 'Nothing to compress: only best shots are kept. Untick photos to keep them smaller, or turn on "Compress the best shot too".'
-              }
-              dim={!plan.items.length}
-            />
-            {plan.wholeSetsTrashed ? (
+            {n ? (
+              <>
+                <Step
+                  n={1}
+                  text={`Compress ${formatCount(n)} photo${n === 1 ? '' : 's'}${scope === 'all' ? ` in ${formatCount(plan.sets)} set${plan.sets === 1 ? '' : 's'}, one set at a time` : ''} · saves about ${formatBytes(estSaved)}`}
+                />
+                <Step n={2} text="Save each compressed copy in the same folder as the original, with the same date" />
+                <Step n={3} text="Move the originals to the trash, where you can still restore them" />
+              </>
+            ) : (
               <Row gap={8}>
                 <Icon name="info" size={14} color={c.amberText} />
-                <T variant="caption" color={c.amberText} style={{ flex: 1 }}>
-                  In {formatCount(plan.wholeSetsTrashed)} set{plan.wholeSetsTrashed === 1 ? '' : 's'} every photo is ticked, so none of it is kept.
+                <T variant="small" color={c.amberText} style={{ flex: 1 }}>
+                  Nothing to compress. Tick the photos to compress, or turn on &quot;Compress the best shot too&quot;.
                 </T>
               </Row>
-            ) : null}
+            )}
           </View>
 
           <T variant="caption" color={c.muted}>
-            Compressed copies keep their date, place and camera details. Originals go to the app trash, so you can restore them until you empty it.
+            {best ? 'Ticked photos and the best shot are compressed.' : 'Ticked photos are compressed; the best shot and unticked photos stay as they are.'} Photos that are already small are skipped and keep their original.
           </T>
 
           <Button
-            label={plan.items.length ? `Start · ${formatCount(plan.items.length)} photo${plan.items.length === 1 ? '' : 's'}` : plan.trash.length ? 'Move to trash' : 'Nothing to do'}
-            icon={plan.items.length ? 'compress' : 'trash'}
+            label={n ? `Compress ${formatCount(n)} photo${n === 1 ? '' : 's'}` : 'Nothing to compress'}
+            icon="compress"
             kind="keep"
-            disabled={nothing}
+            disabled={!n}
             onPress={() => onStart(plan)}
           />
         </Animated.View>

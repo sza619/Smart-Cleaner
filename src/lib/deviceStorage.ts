@@ -97,6 +97,7 @@ type Native = {
   deleteFiles(paths: string[]): Promise<DeleteResult>;
   startCompression(itemsJson: string, maxSide: number, quality: number, worthIt: number): boolean;
   cancelCompression(): void;
+  saveCompressedCopy(fileUri: string, sourceId: string): Promise<string>;
   getCompressionStatus(): CompressStatus;
   takeCompressionResults(): Promise<string>;
   hasNotificationPermission(): boolean;
@@ -139,6 +140,9 @@ export const BackgroundWork = {
   startCompression: (items: { id: string; set: string; bytes: number }[], maxSide: number, quality: number, worthIt: number) =>
     native?.startCompression(JSON.stringify(items), maxSide, quality, worthIt) ?? false,
   cancelCompression: () => native?.cancelCompression(),
+  /** Saves a compressed file next to its original (same folder, EXIF, date). Null where unsupported. */
+  saveCompressedCopy: async (fileUri: string, sourceId: string): Promise<string | null> =>
+    native && typeof native.saveCompressedCopy === 'function' ? native.saveCompressedCopy(fileUri, sourceId) : null,
   compressionStatus: (): CompressStatus | null => native?.getCompressionStatus() ?? null,
   async takeCompressionResults(): Promise<CompressOutcome[]> {
     if (!native) return [];

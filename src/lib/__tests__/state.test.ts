@@ -23,7 +23,7 @@ describe('decisions', () => {
     s = applyDecision(s, 'c', 'fav', 300, now).state;
     expect(s.stats).toMatchObject({ reviewed: 3, kept: 1, trashed: 1, favorited: 1, streak: 1 });
     expect(s.stats.xp).toBe(XP.keep + XP.trash + XP.fav);
-    expect(s.trash).toEqual([{ id: 'b', bytes: 2000, addedAt: now }]);
+    expect(s.trash).toEqual([{ id: 'b', bytes: 2000, addedAt: now, swiped: true }]);
     expect(s.decisions).toEqual({ a: 'keep', b: 'trash', c: 'fav' });
   });
 

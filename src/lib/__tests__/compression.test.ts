@@ -3,7 +3,16 @@ import { describe, expect, jest, test } from '@jest/globals';
 import { planCompression } from '../compressPlan';
 import type { Group } from '../grouping';
 import { pruneGroups, topBySize } from '../insights';
-import { applyCompressedOutputs, applyReset, initialState, MAX_COMPRESSED_OUTPUTS, sanitizeState } from '../state';
+import {
+  applyBulkTrash,
+  applyCompressedOutputs,
+  applyDecision,
+  applyReset,
+  applyRestore,
+  initialState,
+  MAX_COMPRESSED_OUTPUTS,
+  sanitizeState,
+} from '../state';
 import type { LibItem } from '../types';
 import { item } from './helpers';
 
@@ -23,35 +32,76 @@ function setup() {
 }
 
 describe('compression plan', () => {
-  test('ticked photos go to the trash, kept ones are compressed, the best shot stays by default', () => {
+  test('ticked photos are compressed; the best shot and unticked photos stay as they are', () => {
     const { byId, groups, sizeOf } = setup();
-    const ticked = new Set(['a2']);
+    const ticked = new Set(['a2', 'a3', 'b2']);
     const plan = planCompression(groups, (id) => ticked.has(id), byId, sizeOf, false, 'medium');
-    expect(plan.trash.map((i) => i.id)).toEqual(['a2']);
-    expect(plan.items.map((i) => i.item.id)).toEqual(['a3', 'b2']);
-    expect(plan.items.map((i) => i.set)).toEqual(['a1', 'b1']);
+    expect(plan.items.map((i) => i.item.id)).toEqual(['a2', 'a3', 'b2']);
+    expect(plan.items.map((i) => i.set)).toEqual(['a1', 'a1', 'b1']);
     expect(plan.sets).toBe(2);
-    expect(plan.wholeSetsTrashed).toBe(0);
   });
 
-  test('with "compress the best shot too", best shots are included, set by set', () => {
+  test('with "compress the best shot too", every photo of a fully ticked set is compressed', () => {
     const { byId, groups, sizeOf } = setup();
-    const plan = planCompression(groups, () => false, byId, sizeOf, true, 'high');
+    const plan = planCompression(groups, (id) => id !== 'a1' && id !== 'b1', byId, sizeOf, true, 'high');
     expect(plan.items.map((i) => i.item.id)).toEqual(['a1', 'a2', 'a3', 'b1', 'b2']);
     expect(plan.level).toBe('high');
   });
 
-  test('default ticks with the best kept as is leaves nothing to compress', () => {
+  test('one set only touches that set', () => {
     const { byId, groups, sizeOf } = setup();
-    const plan = planCompression(groups, (id) => id !== 'a1' && id !== 'b1', byId, sizeOf, false, 'medium');
-    expect(plan.items).toHaveLength(0);
-    expect(plan.trash).toHaveLength(3);
+    const plan = planCompression([groups[1]], () => true, byId, sizeOf, false, 'medium');
+    expect(plan.items.map((i) => i.item.id)).toEqual(['b1', 'b2']);
+    expect(plan.sets).toBe(1);
   });
 
-  test('counts sets where every photo is ticked', () => {
+  test('nothing ticked and the best kept as is: nothing to compress', () => {
     const { byId, groups, sizeOf } = setup();
-    const plan = planCompression(groups, (id) => id.startsWith('b'), byId, sizeOf, false, 'medium');
-    expect(plan.wholeSetsTrashed).toBe(1);
+    const plan = planCompression(groups, () => false, byId, sizeOf, false, 'medium');
+    expect(plan.items).toHaveLength(0);
+    expect(plan.sets).toBe(0);
+  });
+});
+
+describe('restoring from the trash', () => {
+  test('takes back the XP, trash count, cleaned sets and badges that trashing earned', () => {
+    const start = initialState();
+    const many = Array.from({ length: 150 }, (_, i) => ({ id: `t${i}`, bytes: 1000 }));
+    const trashed = applyBulkTrash(start, many, 12).state;
+    expect(trashed.stats.xp).toBe(150 + 12 * 3);
+    expect(trashed.badges.trash_100).toBeDefined();
+    expect(trashed.badges.groups_10).toBeDefined();
+    const back = applyRestore(trashed, many.map((m) => m.id));
+    expect(back.stats.xp).toBe(0);
+    expect(back.stats.trashed).toBe(0);
+    expect(back.stats.groupsCleaned).toBe(0);
+    expect(back.badges.trash_100).toBeUndefined();
+    expect(back.badges.groups_10).toBeUndefined();
+    expect(back.trash).toHaveLength(0);
+  });
+
+  test('restoring part of a batch takes back only its share', () => {
+    const items = Array.from({ length: 10 }, (_, i) => ({ id: `p${i}`, bytes: 1 }));
+    const trashed = applyBulkTrash(initialState(), items, 2).state;
+    const back = applyRestore(trashed, ['p0', 'p1', 'p2', 'p3', 'p4']);
+    expect(back.stats.xp).toBe(trashed.stats.xp - (5 + 3));
+    expect(back.stats.groupsCleaned).toBe(1);
+  });
+
+  test('a swiped trash becomes a keep: review XP stays, the trash bonus goes', () => {
+    const swiped = applyDecision(initialState(), 'x', 'trash', 10).state;
+    const back = applyRestore(swiped, ['x']);
+    expect(back.stats.xp).toBe(swiped.stats.xp - 2);
+    expect(back.stats.trashed).toBe(0);
+    expect(back.stats.kept).toBe(1);
+    expect(back.decisions.x).toBe('keep');
+  });
+
+  test('older trash entries without a record still give back a fair amount', () => {
+    const s = sanitizeState({ version: 1, trash: [{ id: 'old', bytes: 5, addedAt: 1 }], stats: { xp: 50, trashed: 1 } });
+    const back = applyRestore(s, ['old']);
+    expect(back.stats.xp).toBe(49);
+    expect(back.stats.trashed).toBe(0);
   });
 });
 
