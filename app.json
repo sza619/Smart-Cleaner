@@ -38,7 +38,7 @@
         {
           "photosPermission": "Keep or Toss needs access to your photos and videos so you can review them and free up space. Nothing leaves your device.",
           "savePhotosPermission": "Keep or Toss saves compressed copies of your photos to your library.",
-          "isAccessMediaLocationEnabled": false,
+          "isAccessMediaLocationEnabled": true,
           "granularPermissions": [
             "photo",
             "video"

@@ -17,3 +17,12 @@ android {
     versionName "1.0.0"
   }
 }
+
+dependencies {
+  // Video compression. Keep in sync with the version used by expo-video.
+  def media3Version = "1.9.1"
+  implementation "androidx.media3:media3-transformer:${media3Version}"
+  implementation "androidx.media3:media3-effect:${media3Version}"
+  implementation "androidx.media3:media3-common:${media3Version}"
+  implementation "androidx.media3:media3-container:${media3Version}"
+}

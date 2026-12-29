@@ -6,6 +6,7 @@ import { ActivityIndicator, Pressable, View } from 'react-native';
 import { Icon, type IconName } from '@/components/Icon';
 import { CompressionBanner } from '@/components/CompressionBanner';
 import { ScanBanner } from '@/components/ScanBanner';
+import { StorageChart } from '@/components/StorageChart';
 import { StorageRing } from '@/components/StorageRing';
 import { Button, Card, IconButton, IconTile, ProgressBar, Row, Screen, T } from '@/components/ui';
 import { monthsList, nextDeckKey } from '@/lib/decks';
@@ -13,6 +14,7 @@ import { dayKey, formatBytes, formatCount, greeting } from '@/lib/format';
 import { DAILY_QUEST_TARGET, XP, levelInfo, liveStreak, todayReviewed } from '@/lib/gamification';
 import { useInsights } from '@/lib/insights';
 import { manageLimitedAccess } from '@/lib/media';
+import { freedThisMonth } from '@/lib/state';
 import { useActions, useLibrary, usePersisted } from '@/lib/store';
 import { useTheme, type Palette } from '@/lib/theme';
 import { useNow } from '@/lib/useNow';
@@ -44,6 +46,7 @@ export default function Home() {
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the deps intentionally bust the cache
   const disk = useMemo(() => diskSpace(), [library.items.length, state.stats.bytesFreed, now]);
   const used = disk.total ? (disk.total - disk.free) / disk.total : 0;
+  const freed = freedThisMonth(state.history, now);
   const reclaimable = insights.bytes.total + insights.bytes.trash;
 
   const startSwiping = () => {
@@ -186,6 +189,17 @@ export default function Home() {
         </Pressable>
       ) : null}
 
+      <View style={{ marginTop: 10, gap: 10 }}>
+        <HomeLink icon="broom" title="Smart Cleanup" detail="Suggestions for photos, files and apps, biggest first" onPress={() => router.push('/cleanup')} />
+        <StorageChart refresh={`${library.items.length}:${state.stats.bytesFreed}`} />
+        <HomeLink
+          icon="clock"
+          title={freed > 0 ? `You freed ${formatBytes(freed)} this month` : 'Cleanup history'}
+          detail="See what you cleaned, day by day"
+          onPress={() => router.push('/history')}
+        />
+      </View>
+
       <View style={{ marginTop: 14, flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
         {categories.map((cat) => (
           <Pressable
@@ -230,6 +244,38 @@ export default function Home() {
         </Card>
       ) : null}
     </Screen>
+  );
+}
+
+function HomeLink({ icon, title, detail, onPress }: { icon: IconName; title: string; detail: string; onPress: () => void }) {
+  const c = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onPress}
+      style={({ pressed }) => ({
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 12,
+        padding: 14,
+        borderRadius: 20,
+        backgroundColor: c.surface,
+        borderWidth: 1,
+        borderColor: c.border,
+        opacity: pressed ? 0.85 : 1,
+      })}
+    >
+      <IconTile icon={icon} color={c.accentText} bg={c.accentSoft} />
+      <View style={{ flex: 1 }}>
+        <T variant="small" style={{ fontWeight: '700' }}>
+          {title}
+        </T>
+        <T variant="caption" color={c.muted}>
+          {detail}
+        </T>
+      </View>
+      <Icon name="chevron" size={18} color={c.muted} />
+    </Pressable>
   );
 }
 

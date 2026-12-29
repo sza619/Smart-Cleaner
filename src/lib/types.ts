@@ -22,6 +22,8 @@ export type LibItem = {
   source?: MediaSource;
   /** Name of that folder, e.g. "WhatsApp Images". */
   folder?: string;
+  /** Size, for files shown in the viewer that aren't part of the library. */
+  bytes?: number;
 };
 
 /** Folders the app recognizes: chat apps and downloads. */
@@ -40,6 +42,22 @@ export type TrashEntry = {
   groups?: number;
   /** Trashed by a swipe (restoring turns it into a keep). */
   swiped?: boolean;
+  /** Size of the compressed copy that replaced it: deleting it only frees the difference. */
+  copyBytes?: number;
+};
+
+/** What happens to a photo in a set of similar shots. */
+export type PhotoAction = 'keep' | 'compress' | 'trash';
+
+export type HistoryKind = 'deleted' | 'compressed' | 'files' | 'apps';
+
+/** One day's worth of one kind of cleanup. */
+export type HistoryEntry = {
+  /** Day key, e.g. "2026-12-16". */
+  day: string;
+  kind: HistoryKind;
+  count: number;
+  bytes: number;
 };
 
 export type ThemePref = 'system' | 'light' | 'dark';
@@ -66,6 +84,12 @@ export type Settings = {
   compressLevel: CompressLevel;
   /** Also compress the best shot of each set (otherwise it stays untouched). */
   compressBest: boolean;
+  /** A weekly notification when there are many new photos to review (Android). */
+  reminders: boolean;
+  /** Delete items that have been in the trash for 30 days when the app opens. Off by default. */
+  autoEmptyTrash: boolean;
+  /** The user closed the battery-saver hint on the compression screen. */
+  batteryHintSeen: boolean;
 };
 
 export type Stats = {
@@ -101,6 +125,11 @@ export type PersistedState = {
   /** Deck keys that have already granted their completion reward. */
   completedDecks: string[];
   onboarded: boolean;
-  /** Photos the app created by compressing others; their sets aren't offered again. */
+  /**
+   * Photos the app created by compressing others, plus photos settled in a reviewed set (kept on
+   * purpose, or already small enough). Their sets aren't offered again.
+   */
   compressedOutputs: string[];
+  /** What was cleaned, per day, oldest first. */
+  history: HistoryEntry[];
 };

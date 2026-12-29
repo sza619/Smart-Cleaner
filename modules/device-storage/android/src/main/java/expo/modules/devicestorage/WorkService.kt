@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -31,27 +32,39 @@ class WorkService : Service() {
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    if (intent?.action == ACTION_STOP) BackgroundWork.pauseCompression("user")
+    // No intent: Android closed the app and is now restarting this service. Carry on.
+    val resume = intent == null || intent.action == ACTION_RESUME
     val n = buildProgress(this)
     try {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        startForeground(PROGRESS_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        startForeground(PROGRESS_ID, n, serviceType(resume || BackgroundWork.compressRunning))
       } else {
         startForeground(PROGRESS_ID, n)
       }
     } catch (e: Exception) {
-      // Not allowed right now (for example started from the background): the job still runs
-      // while the app is open, just without the notification.
+      // Not allowed right now (for example restarted from the background): a job started from the
+      // app still runs while it's open; a saved one waits for the user.
+      WorkLog.add(this, "Background service refused: ${e.javaClass.simpleName}")
+      if (!BackgroundWork.anyRunning) showPaused(this)
       stopSelf()
       return START_NOT_STICKY
     }
+    manager(this).cancel(PAUSED_ID)
+    if (resume) BackgroundWork.resumeCompression(this)
     if (!BackgroundWork.anyRunning) finish()
-    return START_NOT_STICKY
+    // Sticky: if the phone runs out of memory and closes the app, Android starts it again.
+    return if (BackgroundWork.compressRunning) START_STICKY else START_NOT_STICKY
   }
 
-  /** Android 15+ limits how long this kind of service may run per day. */
+  /**
+   * Android 15+ allows about 6 hours a day in the background. The job is saved and continues
+   * when the app is opened (which also resets the limit) or the user taps Resume.
+   */
   override fun onTimeout(startId: Int, fgsType: Int) {
+    WorkLog.add(this, "Android's background time limit was reached")
     BackgroundWork.cancelFileScan()
-    BackgroundWork.cancelCompression()
+    BackgroundWork.pauseCompression("time")
     finish()
   }
 
@@ -100,6 +113,7 @@ class WorkService : Service() {
         manager(this).notify(DONE_ID, buildDone(this, text))
       } catch (ignored: Exception) {}
     }
+    if (!BackgroundWork.compressRunning) showPaused(this)
     stopSelf()
   }
 
@@ -108,9 +122,19 @@ class WorkService : Service() {
     private const val CHANNEL_DONE = "work-done"
     private const val PROGRESS_ID = 7401
     private const val DONE_ID = 7402
+    private const val PAUSED_ID = 7403
+    private const val ACTION_RESUME = "expo.modules.devicestorage.RESUME"
+    private const val ACTION_STOP = "expo.modules.devicestorage.PAUSE"
     private const val UPDATE_MS = 700L
 
     @Volatile private var instance: WorkService? = null
+
+    private fun serviceType(compressing: Boolean): Int {
+      val sync = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+      return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM && compressing) {
+        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
+      } else sync
+    }
 
     fun start(context: Context) {
       val intent = Intent(context, WorkService::class.java)
@@ -118,6 +142,7 @@ class WorkService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent) else context.startService(intent)
       } catch (e: Exception) {
         // Starting a foreground service isn't allowed right now; the job runs while the app is open.
+        WorkLog.add(context, "Background service couldn't start: ${e.javaClass.simpleName}")
       }
     }
 
@@ -134,6 +159,62 @@ class WorkService : Service() {
             manager(context).notify(DONE_ID, buildDone(context, text))
           } catch (ignored: Exception) {}
         }
+        showPaused(context)
+      }
+    }
+
+    /** "Paused" with a Resume button, when a saved job is waiting. */
+    private fun showPaused(context: Context) {
+      val why = BackgroundWork.waitingReason(context) ?: return
+      val state = JobStore.state(context)
+      val text = when (why) {
+        "storage" -> "Your phone is almost full. Empty the app's trash, then resume."
+        "time" -> "Android limits long background work. Tap Resume to carry on."
+        "user" -> "Everything done so far is saved."
+        else -> "It stopped early. Tap Resume to carry on where it left off."
+      }
+      ensureChannels(context)
+      val b = builder(context, CHANNEL_DONE)
+        .setSmallIcon(icon(context))
+        .setContentTitle("Compression paused after ${state.cursor}")
+        .setContentText(text)
+        .setStyle(Notification.BigTextStyle().bigText(text))
+        .setOnlyAlertOnce(true)
+        .setAutoCancel(true)
+        .setContentIntent(openApp(context))
+        .addAction(action(context, "Resume", ACTION_RESUME, 1))
+      try {
+        manager(context).notify(PAUSED_ID, b.build())
+      } catch (ignored: Exception) {}
+    }
+
+    private fun action(context: Context, label: String, action: String, code: Int): Notification.Action {
+      val intent = Intent(context, WorkService::class.java).setAction(action)
+      val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+      val pending = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        PendingIntent.getForegroundService(context, code, intent, flags)
+      } else {
+        PendingIntent.getService(context, code, intent, flags)
+      }
+      return Notification.Action.Builder(Icon.createWithResource(context, icon(context)), label, pending).build()
+    }
+
+    /** Also used by the weekly reminder. */
+    fun notifyInfo(context: Context, id: Int, title: String, text: String) {
+      ensureChannels(context)
+      try {
+        manager(context).notify(
+          id,
+          builder(context, CHANNEL_DONE)
+            .setSmallIcon(icon(context))
+            .setContentTitle(title)
+            .setContentText(text)
+            .setAutoCancel(true)
+            .setContentIntent(openApp(context))
+            .build()
+        )
+      } catch (ignored: Exception) {
+        // Notifications turned off.
       }
     }
 
@@ -145,7 +226,7 @@ class WorkService : Service() {
       if (m.getNotificationChannel(CHANNEL_PROGRESS) == null) {
         m.createNotificationChannel(
           NotificationChannel(CHANNEL_PROGRESS, "Cleanup progress", NotificationManager.IMPORTANCE_LOW).apply {
-            description = "Progress of file scans and photo compression"
+            description = "Progress of file scans and compression"
             setShowBadge(false)
           }
         )
@@ -189,17 +270,27 @@ class WorkService : Service() {
       val f = BackgroundWork.fileScan
       when {
         BackgroundWork.compressRunning && c != null -> {
-          val pct = if (c.total > 0) c.done * 100 / c.total else 0
-          b.setContentTitle("Compressing photos · $pct%")
-            .setContentText("${c.done} of ${c.total} photos · set ${minOf(c.setsDone + 1, c.sets)} of ${c.sets} · saved ${BackgroundWork.formatBytes(c.saved)}")
-            .setProgress(c.total, c.done, c.total == 0)
-          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) b.setSubText(etaText(c.startedAt, c.done, c.total))
+          // Videos take minutes each, so progress inside the current one counts too.
+          val steps = c.total * 100
+          val at = minOf(steps, c.done * 100 + c.itemPercent)
+          val pct = if (steps > 0) (at.toLong() * 100 / steps).toInt() else 0
+          b.setContentTitle("Compressing · $pct%")
+            .setContentText("${c.done} of ${c.total} done · saved ${BackgroundWork.formatBytes(c.saved)}")
+            .setProgress(steps, at, steps == 0)
+            .addAction(action(context, "Pause", ACTION_STOP, 2))
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) b.setSubText(etaText(c.runStartedAt, c.done - c.runDone, c.total - c.done))
         }
         BackgroundWork.fileScanRunning && f != null -> {
           val indeterminate = f.phase == "index" || f.estimate <= 0
           val pct = if (f.estimate > 0) minOf(99L, f.checked * 100 / f.estimate).toInt() else 0
-          b.setContentTitle(if (indeterminate) "Reading your file index…" else "Scanning files · $pct%")
-            .setContentText("${f.checked} items checked · ${f.found} to review")
+          b.setContentTitle(
+            when {
+              f.phase == "hash" -> "Looking for duplicate files · $pct%"
+              indeterminate -> "Reading your file index…"
+              else -> "Scanning files · $pct%"
+            }
+          )
+            .setContentText(if (f.phase == "hash") "${f.found} files to review" else "${f.checked} items checked · ${f.found} to review")
             .setProgress(100, pct, indeterminate)
         }
         else -> b.setContentTitle("Finishing up…").setProgress(0, 0, true)
@@ -207,10 +298,10 @@ class WorkService : Service() {
       return b.build()
     }
 
-    private fun etaText(startedAt: Long, done: Int, total: Int): String? {
+    private fun etaText(startedAt: Long, done: Int, remaining: Int): String? {
       if (done < 3) return null
       val elapsed = System.currentTimeMillis() - startedAt
-      val left = elapsed / done * (total - done)
+      val left = elapsed / done * remaining
       val min = left / 60000
       return if (min < 1) "Less than a minute left" else "About $min min left"
     }

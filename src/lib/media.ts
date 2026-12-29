@@ -15,7 +15,7 @@ import {
 } from 'expo-media-library';
 import { Platform } from 'react-native';
 
-import { BackgroundWork } from './deviceStorage';
+import { BackgroundWork, DeviceStorage } from './deviceStorage';
 import { base64ToBytes, fingerprintPng, type Fingerprint } from './hash';
 import type { CompressLevel, LibItem, MediaSource } from './types';
 
@@ -30,9 +30,19 @@ function toAccess(r: PermissionResponse): Access {
   return r.canAskAgain ? 'undetermined' : 'denied';
 }
 
+/**
+ * The media library also reports "not granted" when only the optional photo-location permission is
+ * missing (people who allowed photos before the app asked for it), so check the parts that matter.
+ */
+function settle(a: Access): Access {
+  if (a === 'granted' || a === 'limited') return a;
+  const real = DeviceStorage.mediaAccess();
+  return real === 'full' ? 'granted' : real === 'limited' ? 'limited' : a;
+}
+
 export async function checkAccess(): Promise<Access> {
   try {
-    return toAccess(await getPermissionsAsync(false, [...GRANULAR]));
+    return settle(toAccess(await getPermissionsAsync(false, [...GRANULAR])));
   } catch {
     return 'denied';
   }
@@ -40,7 +50,7 @@ export async function checkAccess(): Promise<Access> {
 
 export async function requestAccess(): Promise<Access> {
   try {
-    return toAccess(await requestPermissionsAsync(false, [...GRANULAR]));
+    return settle(toAccess(await requestPermissionsAsync(false, [...GRANULAR])));
   } catch {
     return 'denied';
   }
@@ -279,6 +289,26 @@ export const COMPRESS_PRESETS: Record<CompressLevel, { label: string; maxSide: n
   medium: { label: 'Medium', maxSide: 3072, quality: 0.7 },
   high: { label: 'High', maxSide: 2048, quality: 0.55 },
 };
+
+/** Videos: the shorter side at most (1080 for 1080p) and the target bitrate in bits per second. */
+export const VIDEO_PRESETS: Record<CompressLevel, { shortSide: number; bitrate: number; detail: string }> = {
+  low: { shortSide: 1080, bitrate: 8_000_000, detail: '1080p, high quality' },
+  medium: { shortSide: 1080, bitrate: 5_000_000, detail: '1080p, good for phones' },
+  high: { shortSide: 720, bitrate: 2_500_000, detail: '720p, smallest files' },
+};
+
+const AUDIO_BYTES_PER_MS = 20;
+
+/** Rough share of a photo's size left after compressing, per level (for estimates only). */
+export const EXPECTED_RATIO: Record<CompressLevel, number> = { low: 0.6, medium: 0.4, high: 0.25 };
+
+/** About how big an item will be after compressing (never more than it is now). */
+export function expectedBytes(item: LibItem, bytes: number, level: CompressLevel): number {
+  if (item.kind === 'photo') return bytes * EXPECTED_RATIO[level];
+  const target = item.duration * (VIDEO_PRESETS[level].bitrate / 8000 + AUDIO_BYTES_PER_MS);
+  // Videos already near the target are skipped.
+  return target > 0 && target < bytes * 0.9 ? target : bytes;
+}
 
 export type CompressResult = { uri: string; bytes: number; width: number; height: number };
 

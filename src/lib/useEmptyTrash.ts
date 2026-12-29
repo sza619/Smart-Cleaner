@@ -16,7 +16,7 @@ export function useEmptyTrash() {
   const [freed, setFreed] = useState<number | null>(null);
 
   const run = useCallback(
-    (count: number, bytes: number, ids?: string[]) => {
+    (count: number, bytes: number, ids?: string[], onDone?: () => void) => {
       if (busy || count === 0) return;
       Alert.alert(
         `Delete ${formatCount(count)} item${count === 1 ? '' : 's'}?`,
@@ -33,6 +33,7 @@ export function useEmptyTrash() {
                 if (r.ok) {
                   haptic('success');
                   setFreed(r.bytes);
+                  onDone?.();
                 } else if (r.reason === 'cancelled') {
                   Alert.alert('Nothing was deleted', 'The deletion was cancelled. Your items are still in the trash.');
                 } else if (r.reason === 'unavailable') {

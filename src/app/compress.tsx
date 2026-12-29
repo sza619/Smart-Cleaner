@@ -9,24 +9,26 @@ import { SelectThumb } from '@/components/SelectThumb';
 import { SortBar, useSort } from '@/components/SortBar';
 import { Thumb } from '@/components/Thumb';
 import { Button, Card, EmptyState, Header, Row, Screen, Segmented, T, useHaptics } from '@/components/ui';
-import { useCompression } from '@/lib/compression';
+import { useCompressionControl, WORTH_IT } from '@/lib/compression';
+import { BackgroundWork } from '@/lib/deviceStorage';
 import { formatBytes, formatCount } from '@/lib/format';
-import { COMPRESS_PRESETS, compressPhoto, discardTemp, saveToLibrary, type CompressLevel, type CompressResult } from '@/lib/media';
+import { COMPRESS_PRESETS, compressPhoto, discardTemp, expectedBytes, saveToLibrary, VIDEO_PRESETS, type CompressLevel, type CompressResult } from '@/lib/media';
 import { sortBy } from '@/lib/sort';
 import { useActions, useLibrary, usePersisted, useSizes } from '@/lib/store';
 import { useTheme } from '@/lib/theme';
-import type { LibItem } from '@/lib/types';
+import type { LibItem, MediaKind } from '@/lib/types';
+import { openViewer } from '@/lib/viewer';
 
 const COLS = 3;
 const GAP = 6;
 const MAX_CANDIDATES = 120;
-/** A compressed copy is only kept when it's at least this much smaller. */
-const WORTH_IT = 0.9;
 
 type Preview = CompressResult & { id: string; level: CompressLevel };
 
-function compressible(i: LibItem): boolean {
-  if (i.kind !== 'photo' || i.live || i.screenshot) return false;
+function compressible(i: LibItem, kind: MediaKind): boolean {
+  if (i.kind !== kind) return false;
+  if (kind === 'video') return i.duration > 0;
+  if (i.live || i.screenshot) return false;
   return !/\.(gif|webp)$/i.test(i.filename);
 }
 
@@ -36,9 +38,12 @@ export default function Compress() {
   const state = usePersisted();
   const { sizes, sizeOf } = useSizes();
   const { ensureSizes, trashEntries, recordCompressedOutputs, trashMany, reloadLibrary } = useActions();
-  const compression = useCompression();
+  const compression = useCompressionControl();
+  const [kind, setKind] = useState<MediaKind>('photo');
   const [sort, setSort] = useSort('compress', 'largest');
-  const [selecting, setSelecting] = useState(false);
+  const [selectMode, setSelecting] = useState(false);
+  // Videos take minutes each, so there's no preview: pick them and compress in the background.
+  const selecting = selectMode || kind === 'video';
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const haptic = useHaptics();
   const { width } = useWindowDimensions();
@@ -55,10 +60,11 @@ export default function Compress() {
 
   // Largest photos by estimate first; exact sizes refine the order as they arrive.
   const pool = useMemo(() => {
-    const list = library.items.filter((i) => compressible(i) && !inTrash.has(i.id));
-    list.sort((a, b) => b.width * b.height - a.width * a.height);
+    const list = library.items.filter((i) => compressible(i, kind) && !inTrash.has(i.id) && !compression.queued.has(i.id));
+    const weight = (i: LibItem) => i.width * i.height * (kind === 'video' ? i.duration : 1);
+    list.sort((a, b) => weight(b) - weight(a));
     return list.slice(0, 250);
-  }, [library.items, inTrash]);
+  }, [library.items, inTrash, kind, compression.queued]);
 
   useEffect(() => {
     if (pool.length) ensureSizes(pool);
@@ -66,9 +72,11 @@ export default function Compress() {
 
   // The biggest photos by size, then shown in the chosen order.
   const candidates = useMemo(() => {
-    const top = [...pool].sort((a, b) => sizeOf(b) - sizeOf(a)).slice(0, MAX_CANDIDATES);
+    // Videos that are already small for their length have nothing to gain.
+    const worth = kind === 'video' ? pool.filter((i) => expectedBytes(i, sizeOf(i), 'high') < sizeOf(i)) : pool;
+    const top = [...worth].sort((a, b) => sizeOf(b) - sizeOf(a)).slice(0, MAX_CANDIDATES);
     return sortBy(top, sort, sizeOf, (i) => i.created);
-  }, [pool, sizeOf, sort]);
+  }, [pool, sizeOf, sort, kind]);
 
   const setPreviewSafe = useCallback((p: Preview | null) => {
     if (previewRef.current && previewRef.current.uri !== p?.uri) discardTemp(previewRef.current.uri);
@@ -144,8 +152,8 @@ export default function Compress() {
       const item = selected;
       const saved = saving_;
       // The original goes to the trash (restorable) now that a smaller copy sits in its place.
-      trashEntries([{ id: item.id, bytes: original }]);
-      recordCompressedOutputs([newId]);
+      trashEntries([{ id: item.id, bytes: original, copyBytes: preview.bytes }]);
+      recordCompressedOutputs([newId], saved);
       haptic('success');
       close();
       reloadLibrary();
@@ -274,13 +282,15 @@ export default function Compress() {
     setPicked(new Set());
   };
   const pickedItems = candidates.filter((i) => picked.has(i.id));
+  const noun = (n: number) => `${kind}${n === 1 ? '' : 's'}`;
+  const estSaved = pickedItems.reduce((a, i) => a + sizeOf(i) - expectedBytes(i, sizeOf(i), level), 0);
   const pickedBytes = pickedItems.reduce((a, i) => a + sizeOf(i), 0);
 
   const trashPicked = () => {
     if (!pickedItems.length) return;
     const n = pickedItems.length;
     Alert.alert(
-      `Move ${formatCount(n)} photo${n === 1 ? '' : 's'} to the trash?`,
+      `Move ${formatCount(n)} ${noun(n)} to the trash?`,
       `${formatBytes(pickedBytes)}. You can restore them from the trash until you empty it.`,
       [
         { text: 'Cancel', style: 'cancel' },
@@ -301,20 +311,21 @@ export default function Compress() {
   const compressPicked = () => {
     const items = pickedItems;
     if (!items.length) return;
-    const ok = compression.start({ items: items.map((i) => ({ item: i, set: i.id, bytes: sizeOf(i) })), level });
-    if (!ok) {
-      Alert.alert('Already compressing', 'Wait for the current compression to finish, then try again.');
-      return;
-    }
+    compression.start({ items: items.map((i) => ({ item: i, set: i.id, bytes: sizeOf(i) })), level });
     haptic('success');
     stopSelecting();
     router.push('/compressing');
   };
 
+  const view = (id: string) =>
+    openViewer({
+      items: candidates,
+      index: candidates.findIndex((i) => i.id === id),
+      mode: 'view',
+      pick: { isOn: (x) => picked.has(x), toggle: togglePick },
+    });
+
   const footer = selecting ? (
-    compression.running ? (
-      <CompressionBanner />
-    ) : (
       <View style={{ gap: 10 }}>
         <Segmented<CompressLevel>
           options={(['low', 'medium', 'high'] as const).map((k) => ({ key: k, label: COMPRESS_PRESETS[k].label }))}
@@ -324,6 +335,10 @@ export default function Compress() {
             setLevel(l);
           }}
         />
+        <T variant="caption" color={c.muted}>
+          {pickedItems.length ? `Saves about ${formatBytes(estSaved)}. ` : ''}
+          {kind === 'video' ? `${VIDEO_PRESETS[level].detail[0].toUpperCase()}${VIDEO_PRESETS[level].detail.slice(1)}.` : 'Copies stay in the same folder; originals go to the trash.'}
+        </T>
         <Row gap={10}>
           <Button label="Trash" icon="trash" kind="danger" small disabled={!pickedItems.length} onPress={trashPicked} style={{ flex: 1 }} />
           <Button
@@ -337,16 +352,15 @@ export default function Compress() {
           />
         </Row>
       </View>
-    )
   ) : undefined;
 
   return (
     <Screen padded={false} footer={footer}>
       <View style={{ paddingHorizontal: 20 }}>
         <Header
-          title="Compress photos"
-          subtitle={selecting ? `${formatCount(pickedItems.length)} selected · ${formatBytes(pickedBytes)}` : 'Biggest photos'}
-          onBack={selecting ? stopSelecting : undefined}
+          title="Compress"
+          subtitle={selecting && pickedItems.length ? `${formatCount(pickedItems.length)} selected · ${formatBytes(pickedBytes)}` : kind === 'video' ? 'Biggest videos' : 'Biggest photos'}
+          onBack={selectMode ? stopSelecting : undefined}
           right={
             candidates.length ? (
               <Pressable
@@ -362,8 +376,25 @@ export default function Compress() {
           }
         />
       </View>
+      <View style={{ paddingHorizontal: 20, gap: 10, paddingBottom: 10 }}>
+        {BackgroundWork.available ? (
+          <Segmented<MediaKind>
+            options={[
+              { key: 'photo', label: 'Photos', icon: 'image' },
+              { key: 'video', label: 'Videos', icon: 'video' },
+            ]}
+            value={kind}
+            onChange={(k) => {
+              haptic('select');
+              stopSelecting();
+              setKind(k);
+            }}
+          />
+        ) : null}
+        <CompressionBanner />
+      </View>
       {candidates.length === 0 ? (
-        <EmptyState icon="compress" title="Nothing to compress" body="Large photos from your camera show up here." />
+        <EmptyState icon="compress" title="Nothing to compress" body={kind === 'video' ? 'Videos that would get clearly smaller show up here.' : 'Large photos from your camera show up here.'} />
       ) : (
         <FlatList
           data={candidates}
@@ -376,7 +407,9 @@ export default function Compress() {
             <View style={{ gap: 10, marginBottom: 10 }}>
               <SortBar value={sort} onChange={setSort} />
               <T variant="caption" color={c.muted}>
-                {selecting
+                {kind === 'video'
+                  ? 'Compressing a video can take a few minutes. It runs in the background. Hold a video to preview it.'
+                  : selecting
                   ? 'Tick photos, then trash them or compress them all at once.'
                   : 'Tap a photo to preview it compressed. Long-press or tap Select to pick several.'}
               </T>
@@ -384,7 +417,7 @@ export default function Compress() {
           }
           renderItem={({ item }) =>
             selecting ? (
-              <SelectThumb item={item} size={size} selected={picked.has(item.id)} onToggle={togglePick} bytes={sizeOf(item)} tone="accent" />
+              <SelectThumb item={item} size={size} selected={picked.has(item.id)} onToggle={togglePick} bytes={sizeOf(item)} tone="accent" onOpen={view} />
             ) : (
               <Pressable
                 accessibilityRole="button"

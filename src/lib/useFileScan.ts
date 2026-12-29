@@ -7,6 +7,19 @@ import { createEtaEstimator } from './eta';
 /** A saved scan older than this is refreshed in the background when the screen opens. */
 export const FILE_SCAN_STALE_MS = 12 * 3600000;
 
+/** A scan result without files that were just deleted. */
+export function withoutFiles(s: SavedFileScan, gone: ReadonlySet<string>): SavedFileScan {
+  return {
+    ...s,
+    files: s.files.filter((f) => !gone.has(f.path)),
+    emptyDirs: s.emptyDirs.filter((d) => !gone.has(d.path)),
+    junk: s.junk?.filter((j) => !gone.has(j.path)),
+    duplicates: s.duplicates
+      ?.map((d) => ({ ...d, copies: d.copies.filter((x) => !gone.has(x.path)) }))
+      .filter((d) => d.copies.length > 1),
+  };
+}
+
 export type FileScanView = {
   /** The latest saved result (possibly from an earlier visit), or null before the first one. */
   scan: SavedFileScan | null;
@@ -60,12 +73,17 @@ export function useFileScan(): FileScanView {
       if (!alive || e.kind !== 'fileScan') return;
       const { kind: _k, finished, cancelled: _c, error: err, ...st } = e;
       setStatus(st);
-      if (st.phase === 'walk') {
+      // Folders and file contents are read at very different speeds: measure each on its own.
+      if (phase.current !== st.phase) {
+        eta.current.reset();
+        setEtaMs(null);
+      }
+      if (st.phase === 'walk' || st.phase === 'hash') {
         eta.current.update(st.checked, Date.now());
         setEtaMs(eta.current.estimate(Math.max(0, st.estimate - st.checked)));
       }
       // The quick index pass is saved before the folder walk starts: show it right away.
-      if (phase.current !== st.phase && (st.phase === 'walk' || st.phase === 'done')) reload();
+      if (phase.current !== st.phase && st.phase !== 'index' && st.phase !== 'idle') reload();
       phase.current = st.phase;
       if (finished) {
         if (err) setError(err);
@@ -100,7 +118,7 @@ export function useFileScan(): FileScanView {
   }, [reload, start]);
 
   const fraction =
-    status?.running && status.phase === 'walk' && status.estimate > 0 ? Math.min(0.99, status.checked / status.estimate) : null;
+    status?.running && (status.phase === 'walk' || status.phase === 'hash') && status.estimate > 0 ? Math.min(0.99, status.checked / status.estimate) : null;
 
   return {
     scan,

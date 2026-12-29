@@ -135,8 +135,8 @@ export default function Tools() {
     {
       key: 'compress',
       icon: 'compress',
-      title: 'Compress photos',
-      detail: 'Shrink big photos, keep the look',
+      title: 'Compress',
+      detail: 'Shrink big photos and videos, keep the look',
       tone: 'keep',
       href: '/compress',
     },
@@ -155,7 +155,7 @@ export default function Tools() {
       key: 'files',
       icon: 'folder',
       title: 'Files',
-      detail: 'Large files, downloads, APKs, documents, audio',
+      detail: 'Large files, WhatsApp, duplicates, downloads, APKs',
       tone: 'accent',
       href: '/files',
     },
@@ -176,6 +176,10 @@ export default function Tools() {
       </View>
 
       <View style={{ gap: 10 }}>
+        <ToolRow
+          tool={{ key: 'cleanup', icon: 'broom', title: 'Smart Cleanup', detail: 'Suggestions for photos, files and apps, biggest first', tone: 'accent', href: '/cleanup' }}
+          c={c}
+        />
         {photoTools.map((t) => (
           <ToolRow key={t.key} tool={t} c={c} />
         ))}

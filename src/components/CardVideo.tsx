@@ -1,7 +1,7 @@
 import { useEvent } from 'expo';
 import { useVideoPlayer, VideoView, type VideoPlayer } from 'expo-video';
 import { memo, useEffect, useImperativeHandle, useState, type Ref } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { GestureDetector, usePanGesture, useTapGesture, type SingleGesture } from 'react-native-gesture-handler';
 import { scheduleOnRN } from 'react-native-worklets';
 
@@ -10,6 +10,8 @@ import { useActions, useSettings } from '@/lib/store';
 import type { LibItem } from '@/lib/types';
 import { Icon } from './Icon';
 import { T } from './ui';
+
+const NO_GESTURES: SingleGesture[] = [];
 
 export type CardVideoHandle = { toggle: () => void };
 
@@ -105,21 +107,24 @@ function Player({
           </View>
         </View>
       ) : null}
-      <Controls player={player} item={item} cardGestures={cardGestures} setMuted={setMuted} seekTo={seekTo} />
+      <VideoControls player={player} item={item} cardGestures={cardGestures} setMuted={setMuted} seekTo={seekTo} />
     </>
   );
 }
 
-function Controls({
+/** Seek bar, time and sound button. */
+export function VideoControls({
   player,
   item,
-  cardGestures,
+  cardGestures = NO_GESTURES,
   setMuted,
   seekTo,
+  style,
 }: {
   player: VideoPlayer;
   item: LibItem;
-  cardGestures: SingleGesture[];
+  cardGestures?: SingleGesture[];
+  style?: StyleProp<ViewStyle>;
   setMuted: (m: boolean) => void;
   seekTo: (seconds: number) => void;
 }) {
@@ -172,7 +177,7 @@ function Controls({
   const progress = dragFraction ?? (duration > 0 ? Math.min(1, currentTime / duration) : 0);
 
   return (
-    <View style={styles.controls}>
+    <View style={[styles.controls, style]}>
       <T variant="caption" color="#FFFFFF" style={styles.time}>
         {formatDuration(progress * duration * 1000)}
       </T>

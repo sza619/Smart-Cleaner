@@ -1,6 +1,6 @@
 import { describe, expect, jest, test } from '@jest/globals';
 
-import { planCompression } from '../compressPlan';
+import { nextAction, planSets } from '../compressPlan';
 import type { Group } from '../grouping';
 import { pruneGroups, topBySize } from '../insights';
 import {
@@ -13,7 +13,7 @@ import {
   MAX_COMPRESSED_OUTPUTS,
   sanitizeState,
 } from '../state';
-import type { LibItem } from '../types';
+import type { LibItem, PhotoAction } from '../types';
 import { item } from './helpers';
 
 jest.mock('expo-media-library', () => ({}));
@@ -31,35 +31,46 @@ function setup() {
   return { byId, groups, sizeOf: () => 1000 };
 }
 
-describe('compression plan', () => {
-  test('ticked photos are compressed; the best shot and unticked photos stay as they are', () => {
+describe('plan for similar sets', () => {
+  const choose = (choices: Record<string, PhotoAction>) => (id: string) => choices[id] ?? 'keep';
+
+  test('each photo follows its own choice: keep, compress or trash', () => {
     const { byId, groups, sizeOf } = setup();
-    const ticked = new Set(['a2', 'a3', 'b2']);
-    const plan = planCompression(groups, (id) => ticked.has(id), byId, sizeOf, false, 'medium');
-    expect(plan.items.map((i) => i.item.id)).toEqual(['a2', 'a3', 'b2']);
-    expect(plan.items.map((i) => i.set)).toEqual(['a1', 'a1', 'b1']);
+    const plan = planSets(groups, choose({ a2: 'compress', a3: 'trash', b2: 'compress' }), byId, sizeOf);
+    expect(plan.compress.map((i) => i.item.id)).toEqual(['a2', 'b2']);
+    expect(plan.compress.map((i) => i.set)).toEqual(['a1', 'b1']);
+    expect(plan.trash.map((i) => i.id)).toEqual(['a3']);
+    expect(plan.trashBytes).toBe(1000);
+    expect(plan.kept).toBe(2);
     expect(plan.sets).toBe(2);
+    expect(plan.emptied).toBe(0);
   });
 
-  test('with "compress the best shot too", every photo of a fully ticked set is compressed', () => {
+  test('the best shot can be compressed too', () => {
     const { byId, groups, sizeOf } = setup();
-    const plan = planCompression(groups, (id) => id !== 'a1' && id !== 'b1', byId, sizeOf, true, 'high');
-    expect(plan.items.map((i) => i.item.id)).toEqual(['a1', 'a2', 'a3', 'b1', 'b2']);
-    expect(plan.level).toBe('high');
+    const plan = planSets(groups, () => 'compress', byId, sizeOf);
+    expect(plan.compress.map((i) => i.item.id)).toEqual(['a1', 'a2', 'a3', 'b1', 'b2']);
+    expect(plan.trash).toHaveLength(0);
   });
 
-  test('one set only touches that set', () => {
+  test('one set only touches that set, and an all-trash set is counted for the warning', () => {
     const { byId, groups, sizeOf } = setup();
-    const plan = planCompression([groups[1]], () => true, byId, sizeOf, false, 'medium');
-    expect(plan.items.map((i) => i.item.id)).toEqual(['b1', 'b2']);
-    expect(plan.sets).toBe(1);
+    const plan = planSets([groups[1]], () => 'trash', byId, sizeOf);
+    expect(plan.trash.map((i) => i.id)).toEqual(['b1', 'b2']);
+    expect(plan.emptied).toBe(1);
   });
 
-  test('nothing ticked and the best kept as is: nothing to compress', () => {
+  test('keeping everything does nothing; missing photos are skipped', () => {
     const { byId, groups, sizeOf } = setup();
-    const plan = planCompression(groups, () => false, byId, sizeOf, false, 'medium');
-    expect(plan.items).toHaveLength(0);
-    expect(plan.sets).toBe(0);
+    expect(planSets(groups, () => 'keep', byId, sizeOf).sets).toBe(0);
+    byId.delete('b2');
+    expect(planSets([groups[1]], () => 'trash', byId, sizeOf).trash.map((i) => i.id)).toEqual(['b1']);
+  });
+
+  test('taps go around all three choices', () => {
+    expect(nextAction('trash')).toBe('compress');
+    expect(nextAction('compress')).toBe('keep');
+    expect(nextAction('keep')).toBe('trash');
   });
 });
 

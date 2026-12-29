@@ -55,3 +55,9 @@ export const ZoomOut = chain();
 export const SlideInDown = chain();
 export const SlideOutDown = chain();
 export const LinearTransition = chain();
+// Used by react-native-gesture-handler's hooks.
+export const isSharedValue = (v: unknown) => typeof v === 'object' && v !== null && 'value' in v && 'get' in v;
+export const useEvent = () => noop;
+export const useHandler = () => ({ context: {}, doDependenciesDiffer: false, useWeb: false });
+export const useComposedEventHandler = () => noop;
+export const setGestureState = noop;

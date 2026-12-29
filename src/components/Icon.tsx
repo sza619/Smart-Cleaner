@@ -7,7 +7,7 @@ export type IconName =
   | 'close' | 'spark' | 'eye' | 'disk' | 'crown' | 'compress' | 'calendar' | 'shuffle' | 'clock'
   | 'image' | 'play' | 'sun' | 'moon' | 'system' | 'restore' | 'lock' | 'live' | 'refresh' | 'info'
   | 'volume' | 'volumeOff' | 'blur' | 'chat' | 'download' | 'record' | 'apps' | 'folder' | 'sort' | 'file'
-  | 'music' | 'archive' | 'package' | 'bolt' | 'external' | 'shield';
+  | 'music' | 'archive' | 'package' | 'bolt' | 'external' | 'shield' | 'share' | 'pause' | 'broom' | 'bell' | 'gallery' | 'chart';
 
 type Props = { name: IconName; size?: number; color: string; strokeWidth?: number; filled?: boolean };
 
@@ -332,6 +332,37 @@ function IconImpl({ name, size = 22, color, strokeWidth = 2, filled = false }: P
       break;
     case 'external':
       body = <Path {...p} d="M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" />;
+      break;
+    case 'share':
+      body = (
+        <>
+          <Circle {...p} cx={18} cy={5} r={2.6} />
+          <Circle {...p} cx={6} cy={12} r={2.6} />
+          <Circle {...p} cx={18} cy={19} r={2.6} />
+          <Path {...p} d="M8.3 10.7l7.4-4.3M8.3 13.3l7.4 4.3" />
+        </>
+      );
+      break;
+    case 'pause':
+      body = <Path {...p} d="M8 5v14M16 5v14" />;
+      break;
+    case 'broom':
+      body = <Path {...p} d="M20 4l-8 8M9 10l5 5-4 5.5c-2.5-.5-5-3-5.500-5.500zM8 17l-2 2M11 18l-1.500 2" />;
+      break;
+    case 'bell':
+      body = <Path {...p} d="M6 16V11a6 6 0 0 1 12 0v5l1.500 2h-15zM10 21h4" />;
+      break;
+    case 'gallery':
+      body = (
+        <>
+          <Rect {...p} x={3} y={3} width={18} height={18} rx={3} />
+          <Path {...p} d="M3 16l5-5 5 5 3-3 5 5" />
+          <Circle {...p} cx={15.5} cy={8.5} r={1.5} />
+        </>
+      );
+      break;
+    case 'chart':
+      body = <Path {...p} d="M5 20v-7M12 20V5M19 20v-10" />;
       break;
     case 'shield':
       body = <Path {...p} d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" />;
