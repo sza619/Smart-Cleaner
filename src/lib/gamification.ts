@@ -9,6 +9,8 @@ export const XP = {
   deckComplete: 50,
   dailyQuest: 100,
   groupCleaned: 3,
+  /** Per item moved to the trash from a cleanup tool. */
+  bulkTrash: 1,
   compress: 15,
   /** Per MB freed when the trash is emptied, capped per emptying. */
   perMbFreed: 1,
@@ -124,6 +126,16 @@ export const BADGES: BadgeDef[] = [
 /** Badge ids newly earned by `stats` that are not in `owned`. */
 export function newBadges(stats: Stats, owned: Record<string, number>): string[] {
   return BADGES.filter((b) => !owned[b.id] && b.test(stats)).map((b) => b.id);
+}
+
+/** Drops badges whose goal `stats` no longer meets (for example after restoring from the trash). */
+export function keepEarnedBadges(owned: Record<string, number>, stats: Stats): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [id, at] of Object.entries(owned)) {
+    const def = badgeById(id);
+    if (def && def.test(stats)) out[id] = at;
+  }
+  return out;
 }
 
 export function badgeById(id: string): BadgeDef | undefined {

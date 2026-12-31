@@ -9,7 +9,9 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { CelebrationToast } from '@/components/CelebrationToast';
+import { Housekeeping } from '@/components/Housekeeping';
 import { Onboarding } from '@/components/Onboarding';
+import { CompressionProvider } from '@/lib/compression';
 import { InsightsProvider } from '@/lib/insights';
 import { StoreProvider, useLibrary, useOnboarded, useSettings } from '@/lib/store';
 import { ThemeProvider, useTheme } from '@/lib/theme';
@@ -39,6 +41,7 @@ function Shell() {
   return (
     <View style={{ flex: 1, backgroundColor: c.bg }}>
       <StatusBar style={c.scheme === 'dark' ? 'light' : 'dark'} />
+      {needsOnboarding ? null : <Housekeeping />}
       {needsOnboarding ? (
         <Onboarding />
       ) : (
@@ -46,6 +49,8 @@ function Shell() {
           <Stack.Screen name="(tabs)" />
           <Stack.Screen name="swipe" options={{ gestureEnabled: false }} />
           <Stack.Screen name="results" options={{ animation: 'fade', gestureEnabled: false }} />
+          <Stack.Screen name="viewer" options={{ animation: 'fade', contentStyle: { backgroundColor: '#000' } }} />
+          <Stack.Screen name="compressing" options={{ animation: 'fade_from_bottom' }} />
         </Stack>
       )}
       <CelebrationToast />
@@ -74,7 +79,9 @@ export default function RootLayout() {
       <SafeAreaProvider>
         <StoreProvider>
           <InsightsProvider>
-            <Themed />
+            <CompressionProvider>
+              <Themed />
+            </CompressionProvider>
           </InsightsProvider>
         </StoreProvider>
       </SafeAreaProvider>

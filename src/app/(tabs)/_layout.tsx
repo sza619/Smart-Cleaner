@@ -8,6 +8,7 @@ import { useTheme } from '@/lib/theme';
 
 const TABS: Record<string, { label: string; icon: IconName }> = {
   index: { label: 'Home', icon: 'home' },
+  gallery: { label: 'Gallery', icon: 'gallery' },
   decks: { label: 'Swipe', icon: 'cards' },
   tools: { label: 'Tools', icon: 'grid' },
   trophies: { label: 'Trophies', icon: 'trophy' },
@@ -66,6 +67,7 @@ export default function TabsLayout() {
       screenOptions={{ headerShown: false, sceneStyle: { backgroundColor: c.bg } }}
     >
       <Tabs.Screen name="index" />
+      <Tabs.Screen name="gallery" />
       <Tabs.Screen name="decks" />
       <Tabs.Screen name="tools" />
       <Tabs.Screen name="trophies" />

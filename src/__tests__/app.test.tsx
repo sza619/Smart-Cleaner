@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { act, fireEvent, renderRouter, screen, waitFor } from 'expo-router/testing-library';
+import { Alert } from 'react-native';
 
 // ---- native module mocks -------------------------------------------------
 const DAY = 86400000;
@@ -63,7 +64,8 @@ jest.mock('expo-file-system', () => {
     get exists() { return this.uri in mockFiles; }
     get size() { return 2_500_000; }
     textSync() { if (!(this.uri in mockFiles)) throw new Error('nope'); return mockFiles[this.uri]; }
-    write(s: string) { mockFiles[this.uri] = s; }
+    write(s: string) { return new Promise<void>((r) => setTimeout(() => { mockFiles[this.uri] = s; r(); }, 0)); }
+    writeSync(s: string) { mockFiles[this.uri] = s; }
     create() { mockFiles[this.uri] = ''; }
     delete() { delete mockFiles[this.uri]; }
     moveSync(t: File) { mockFiles[t.uri] = mockFiles[this.uri]; delete mockFiles[this.uri]; }
@@ -79,6 +81,11 @@ jest.mock('expo-image-manipulator', () => ({
   ImageManipulator: { manipulate: () => ({ resize() { return this; }, renderAsync: async () => ({ saveAsync: async () => ({ uri: 'file:///x.png', width: 32, height: 32 }), release() {} }), release() {} }) },
   SaveFormat: { PNG: 'png', JPEG: 'jpeg' },
 }));
+
+// Progress screens use shared values and animated styles (see reanimatedMock for why it's ours).
+// expo-router's test helpers re-mock Reanimated from 'react-native-reanimated/mock', so both point here.
+jest.mock('react-native-reanimated', () => jest.requireActual('./reanimatedMock'));
+jest.mock('react-native-reanimated/mock', () => jest.requireActual('./reanimatedMock'));
 
 jest.mock('@expo-google-fonts/space-grotesk', () => ({
   useFonts: () => [true, null],
@@ -108,6 +115,7 @@ describe('app smoke test', () => {
     await waitFor(() => expect(screen.getByText(/40 photos & videos/)).toBeTruthy(), { timeout: 8000 });
 
     const expectations: [string, RegExp][] = [
+      ['Gallery', /Select month/],
       ['Swipe', /Pick a deck/],
       ['Tools', /Quick ways to win back space/],
       ['Trophies', /badges earned/],
@@ -117,7 +125,7 @@ describe('app smoke test', () => {
       await act(async () => {
         fireEvent.press(screen.getByLabelText(tab));
       });
-      await waitFor(() => expect(screen.getByText(text)).toBeTruthy());
+      await waitFor(() => expect(screen.getAllByText(text).length).toBeGreaterThan(0));
     }
     screen.unmount();
     spy.mockRestore();
@@ -135,7 +143,15 @@ describe('app smoke test', () => {
       ['/review/recordings', /Screen recordings/],
       ['/review/oldVideos', /Old videos/],
       ['/review/screenshots', /Screenshots/],
-      ['/compress', /Compress photos/],
+      ['/review/similar', /Similar photos/],
+      ['/review/duplicates', /Duplicates/],
+      ['/compressing', /Nothing is being compressed/],
+      ['/compress', /Biggest photos/],
+      ['/cleanup', /Smart Cleanup/],
+      ['/history', /Cleanup history/],
+      ['/report', /No report yet/],
+      ['/contents', /Nothing inside/],
+      ['/settings', /Weekly reminder|Empty old trash/],
       ['/trash', /Trash/],
       ['/apps', /Apps/],
       ['/files', /Files/],
@@ -164,12 +180,52 @@ describe('app smoke test', () => {
     screen.unmount();
   }, 30000);
 
+  test('gallery: select a month, then move it to the trash', async () => {
+    await renderRouter(APP, { initialUrl: '/gallery' });
+    await waitFor(() => expect(screen.getAllByText('Select month').length).toBeGreaterThan(0), { timeout: 8000 });
+    await act(async () => {
+      fireEvent.press(screen.getAllByText('Select month')[0]);
+    });
+    await waitFor(() => expect(screen.getByText(/\d+ selected/)).toBeTruthy());
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    await act(async () => {
+      fireEvent.press(screen.getByText('Delete'));
+    });
+    const buttons = alert.mock.calls[0][2]!;
+    expect(buttons.map((b) => b.text)).toEqual(['Cancel', 'Delete forever', 'Move to trash']);
+    await act(async () => {
+      buttons[2].onPress?.();
+    });
+    alert.mockRestore();
+    await waitFor(() => expect(screen.queryByText(/\d+ selected/)).toBeNull());
+    await act(async () => {
+      screen.unmount();
+    });
+    expect(JSON.parse(mockFiles['file:///doc/state.json']).trash.length).toBeGreaterThan(0);
+  }, 30000);
+
+  test('gallery: tapping a photo opens the viewer', async () => {
+    const spy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    await renderRouter(APP, { initialUrl: '/gallery' });
+    await waitFor(() => expect(screen.getByLabelText('Photo IMG_1.jpg')).toBeTruthy(), { timeout: 8000 });
+    await act(async () => {
+      fireEvent.press(screen.getByLabelText('Photo IMG_1.jpg'));
+    });
+    await waitFor(() => expect(screen.getByLabelText('Close')).toBeTruthy());
+    expect(screen.getAllByText(/IMG_1\.jpg|of 40/).length).toBeGreaterThan(0);
+    await act(async () => {
+      screen.unmount();
+    });
+    spy.mockRestore();
+    expect(realErrors(spy)).toEqual([]);
+  }, 30000);
+
   test('tabs still work while the library is loading', async () => {
     process.env.HANG_LIB = '1';
     const spy = jest.spyOn(console, 'error').mockImplementation(() => {});
     await renderRouter(APP, { initialUrl: '/' });
     await waitFor(() => expect(screen.getByText('Keep or Toss')).toBeTruthy());
-    for (const tab of ['Swipe', 'Tools', 'Trophies', 'Home']) {
+    for (const tab of ['Gallery', 'Swipe', 'Tools', 'Trophies', 'Home']) {
       await act(async () => {
         fireEvent.press(screen.getByLabelText(tab));
       });

@@ -24,13 +24,16 @@ import {
   type Access,
 } from './media';
 import {
+  addHistory,
   applyBulkTrash,
   applyCompressed,
+  applyCompressedOutputs,
   applyDecision,
   applyDeleted,
   applyReset,
   applyRestore,
   applySessionComplete,
+  applySettled,
   initialState,
   revertDecision,
   sanitizeState,
@@ -38,7 +41,7 @@ import {
 } from './state';
 import { decodeLibrary, encodeLibrary, libraryChanged } from './libraryCache';
 import { createDebouncedWriter, readJson } from './storage';
-import type { Decision, LibItem, PersistedState, Settings } from './types';
+import type { Decision, HistoryKind, LibItem, PersistedState, Settings } from './types';
 
 type LibraryState = {
   status: 'idle' | 'loading' | 'ready' | 'error';
@@ -88,6 +91,26 @@ export type Actions = {
   undo: (id: string) => void;
   finishSession: (summary: Omit<SessionSummary, 'xpEarned'> & { xpEarned: number }) => SessionSummary;
   trashMany: (items: LibItem[], groupsCleaned?: number) => number;
+  /** Like trashMany, for items that may not be in the loaded library (sizes given). */
+  trashEntries: (entries: { id: string; bytes: number; copyBytes?: number }[]) => number;
+  /** Records photos created by compression (XP, badges, and their sets aren't offered again). */
+  recordCompressedOutputs: (newIds: string[], savedBytes?: number) => void;
+  /** Photos kept on purpose or already small enough: their sets aren't offered again. */
+  settle: (ids: string[]) => void;
+  /**
+   * Deletes items for good, skipping the trash (the system still asks on Android 11+ and iOS).
+   * If that's declined, everything stays as it was.
+   */
+  deleteForever: (items: LibItem[]) => Promise<EmptyTrashResult>;
+  /** Adds deleted files or apps to the cleanup history. */
+  recordCleanup: (kind: HistoryKind, count: number, bytes: number) => void;
+  /** Writes the app state to disk now. */
+  flushState: () => void;
+  /**
+   * While held, library changes don't trigger reloads. Compression changes the library about once
+   * a second, and re-reading all of it every time is what made the app run out of steam.
+   */
+  holdReloads: (on: boolean) => void;
   restore: (ids: string[]) => void;
   emptyTrash: (ids?: string[]) => Promise<EmptyTrashResult>;
   recordCompressed: (count?: number) => void;
@@ -127,10 +150,14 @@ const PrintsContext = createContext<Record<string, Fingerprint> | null>(null);
 const ScanContext = createContext<ScanState | null>(null);
 const SessionContext = createContext<SessionInfo | null>(null);
 
-/** Minimum time between publishing new fingerprints during a scan (regrouping is costly). */
+/**
+ * Minimum time between publishing new fingerprints during a scan. Every publish regroups the
+ * whole library, so big libraries publish less often to keep scrolling and tapping smooth.
+ */
 const PRINT_PUBLISH_MS = 2500;
-/** Exact sizes arriving in a burst are applied together. */
-const SIZE_FLUSH_MS = 250;
+const printPublishMs = (photos: number) => Math.max(PRINT_PUBLISH_MS, Math.min(8000, photos / 3));
+/** Exact sizes arriving in a burst are applied together (each batch recomputes totals app-wide). */
+const SIZE_FLUSH_MS = 700;
 
 
 
@@ -164,6 +191,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const loadingRef = useRef<Promise<void> | null>(null);
   const reloadAgain = useRef(false);
   const libraryLoaded = useRef(false);
+  const reloadsHeld = useRef(false);
 
   const commit = useCallback((next: PersistedState, cele: Celebration[] = []) => {
     stateRef.current = next;
@@ -207,6 +235,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const reloadLibrary = useCallback(async (): Promise<void> => {
+    // The first load always runs; later ones wait until whoever holds them lets go and reloads.
+    if (reloadsHeld.current && libraryLoaded.current) return;
     // A reload asked for while one is running must still happen afterwards, or recent changes are missed.
     if (loadingRef.current) {
       reloadAgain.current = true;
@@ -308,6 +338,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const appSub = AppState.addEventListener('change', (s) => {
       if (s === 'active') reloadLibrary();
       else {
+        // Save scan progress made since the last publish too, so nothing is redone after a restart or update.
+        if (scanRunning.current) printsWriter.schedule(printsRef.current);
         stateWriter.flush();
         sizesWriter.flush();
         printsWriter.flush();
@@ -420,6 +452,44 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [bytesFor, commit]
   );
 
+  const trashEntries = useCallback(
+    (entries: { id: string; bytes: number; copyBytes?: number }[]) => {
+      const before = stateRef.current.trash.length;
+      const r = applyBulkTrash(
+        stateRef.current,
+        entries.map((e) => ({ ...e, bytes: sizesRef.current[e.id] ?? e.bytes })),
+        0
+      );
+      commit(r.state, r.celebrations);
+      return r.state.trash.length - before;
+    },
+    [commit]
+  );
+
+  const recordCompressedOutputs = useCallback(
+    (newIds: string[], savedBytes = 0) => {
+      const r = applyCompressedOutputs(stateRef.current, newIds, savedBytes);
+      commit(r.state, r.celebrations);
+    },
+    [commit]
+  );
+
+  const settle = useCallback((ids: string[]) => commit(applySettled(stateRef.current, ids)), [commit]);
+
+  const recordCleanup = useCallback(
+    (kind: HistoryKind, count: number, bytes: number) => {
+      const s = stateRef.current;
+      commit({ ...s, history: addHistory(s.history, kind, count, bytes) });
+    },
+    [commit]
+  );
+
+  const flushState = useCallback(() => stateWriter.flush(), []);
+
+  const holdReloads = useCallback((on: boolean) => {
+    reloadsHeld.current = on;
+  }, []);
+
   const restore = useCallback(
     (ids: string[]) => {
       commit(applyRestore(stateRef.current, ids));
@@ -462,7 +532,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           stateRef.current,
           chunk.map((c) => ({
             id: c.id,
-            bytes: sizesRef.current[c.id] ?? c.bytes,
+            // A compressed copy took its place, so only the difference is gained.
+            bytes: Math.max(0, (sizesRef.current[c.id] ?? c.bytes) - (c.copyBytes ?? 0)),
             screenshot: lib.get(c.id)?.screenshot ?? false,
           }))
         );
@@ -479,6 +550,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return { ok: true, count, bytes, xp };
     },
     [commit, reloadLibrary]
+  );
+
+  const deleteForever = useCallback(
+    async (items: LibItem[]): Promise<EmptyTrashResult> => {
+      const already = new Set(stateRef.current.trash.map((t) => t.id));
+      trashMany(items);
+      const r = await emptyTrash(items.map((i) => i.id));
+      // Declined (fully, or for later batches): put back what this call moved to the trash.
+      const left = new Set(stateRef.current.trash.map((t) => t.id));
+      const back = items.filter((i) => left.has(i.id) && !already.has(i.id)).map((i) => i.id);
+      if (back.length) commit(applyRestore(stateRef.current, back));
+      return r;
+    },
+    [trashMany, emptyTrash, commit]
   );
 
   const recordCompressed = useCallback(
@@ -531,6 +616,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     let finished = 0;
     let pending = 0;
     let lastPublish = Date.now();
+    const publishEvery = printPublishMs(totalPhotos);
     const publish = () => {
       pending = 0;
       lastPublish = Date.now();
@@ -557,7 +643,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           pending++;
         }
         finished++;
-        if (pending >= 40 && Date.now() - lastPublish >= PRINT_PUBLISH_MS) publish();
+        if (pending >= 40 && Date.now() - lastPublish >= publishEvery) publish();
         if (finished % 10 === 0 || finished === todo.length) report();
       }
     };
@@ -612,6 +698,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       undo,
       finishSession,
       trashMany,
+      trashEntries,
+      recordCompressedOutputs,
+      settle,
+      deleteForever,
+      recordCleanup,
+      flushState,
+      holdReloads,
       restore,
       emptyTrash,
       recordCompressed,
@@ -632,6 +725,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       undo,
       finishSession,
       trashMany,
+      trashEntries,
+      recordCompressedOutputs,
+      settle,
+      deleteForever,
+      recordCleanup,
+      flushState,
+      holdReloads,
       restore,
       emptyTrash,
       recordCompressed,

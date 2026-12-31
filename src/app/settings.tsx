@@ -1,11 +1,16 @@
+import { router } from 'expo-router';
+import { useState } from 'react';
 import { Alert, Linking, Pressable, Switch, View } from 'react-native';
 
 import { Icon, type IconName } from '@/components/Icon';
 import { Card, Header, IconTile, Screen, Segmented, T, useHaptics } from '@/components/ui';
-import { formatCount } from '@/lib/format';
+import { BackgroundWork, DeviceStorage, deviceStorageAvailable } from '@/lib/deviceStorage';
+import { formatBytes, formatCount } from '@/lib/format';
 import { manageLimitedAccess } from '@/lib/media';
+import { expiredTrash } from '@/lib/state';
 import { useStore } from '@/lib/store';
 import { useTheme, type ThemePreference } from '@/lib/theme';
+import { useNow } from '@/lib/useNow';
 
 const SESSION_SIZES = [10, 20, 30, 50] as const;
 
@@ -45,8 +50,32 @@ function LinkRow({ icon, title, detail, onPress, danger }: { icon: IconName; tit
   );
 }
 
+function SwitchRow({ title, detail, value, onChange }: { title: string; detail: string; value: boolean; onChange: (v: boolean) => void }) {
+  const c = useTheme();
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+      <View style={{ flex: 1 }}>
+        <T variant="bodyStrong">{title}</T>
+        <T variant="caption" color={c.muted}>
+          {detail}
+        </T>
+      </View>
+      <Switch
+        value={value}
+        onValueChange={onChange}
+        trackColor={{ true: c.accent, false: c.track }}
+        thumbColor="#FFFFFF"
+        ios_backgroundColor={c.track}
+        accessibilityLabel={title}
+      />
+    </View>
+  );
+}
+
 export default function Settings() {
   const c = useTheme();
+  const now = useNow();
+  const [limited, setLimited] = useState(() => deviceStorageAvailable && !DeviceStorage.ignoresBatteryLimits());
   const { state, updateSettings, resetProgress, access, refreshAccess, reloadLibrary, library } = useStore();
   const haptic = useHaptics();
   const st = state.settings;
@@ -66,6 +95,24 @@ export default function Settings() {
       }
     }
     Linking.openSettings().catch(() => undefined);
+  };
+
+  const old = expiredTrash(state.trash, now);
+  const setAutoEmpty = (on: boolean) => {
+    if (!on || !old.length) {
+      updateSettings({ autoEmptyTrash: on });
+      return;
+    }
+    // Some items are already past 30 days: say so before they go.
+    const bytes = old.reduce((a, t) => a + Math.max(0, t.bytes - (t.copyBytes ?? 0)), 0);
+    Alert.alert(
+      'Turn on auto-empty?',
+      `${formatCount(old.length)} item${old.length === 1 ? ' is' : 's are'} already older than 30 days and will be deleted the next time you open the app. This frees ${formatBytes(bytes)}.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Turn on', style: 'destructive', onPress: () => updateSettings({ autoEmptyTrash: true }) },
+      ]
+    );
   };
 
   const confirmReset = () => {
@@ -137,6 +184,45 @@ export default function Settings() {
               accessibilityLabel="Haptics"
             />
           </View>
+        </Card>
+      </Section>
+
+      <Section title="CLEANING">
+        <Card style={{ gap: 16 }}>
+          <SwitchRow
+            title="Empty old trash"
+            detail="When the app opens, delete items that have been in the trash for 30 days. Your phone may ask you to confirm."
+            value={st.autoEmptyTrash}
+            onChange={setAutoEmpty}
+          />
+          {deviceStorageAvailable ? (
+            <SwitchRow
+              title="Weekly reminder"
+              detail="A notification when you have 20 or more new photos and videos to review"
+              value={st.reminders}
+              onChange={(reminders) => {
+                updateSettings({ reminders });
+                if (reminders) BackgroundWork.askForNotifications();
+              }}
+            />
+          ) : null}
+        </Card>
+        <Card style={{ paddingVertical: 6, marginTop: 10 }}>
+          <LinkRow icon="clock" title="Cleanup history" detail="What you deleted, compressed and uninstalled" onPress={() => router.push('/history')} />
+          {deviceStorageAvailable ? (
+            <LinkRow icon="file" title="Last compression report" detail="What happened, to share if it stops early" onPress={() => router.push('/report')} />
+          ) : null}
+          {limited ? (
+            <LinkRow
+              icon="bolt"
+              title="Turn off battery limits"
+              detail="Lets compression and scans finish with the screen off"
+              onPress={() => {
+                DeviceStorage.requestIgnoreBatteryLimits();
+                setLimited(false);
+              }}
+            />
+          ) : null}
         </Card>
       </Section>
 

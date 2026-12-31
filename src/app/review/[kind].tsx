@@ -1,21 +1,24 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, FlatList, Pressable, ScrollView, useWindowDimensions, View } from 'react-native';
 import Animated, { FadeInDown, FadeOutUp } from 'react-native-reanimated';
 
+import { Chip } from '@/components/Chip';
 import { Icon, type IconName } from '@/components/Icon';
 import { ScanBanner } from '@/components/ScanBanner';
 import { SelectThumb } from '@/components/SelectThumb';
+import { SimilarReview } from '@/components/SimilarReview';
 import { SortBar, useSort } from '@/components/SortBar';
 import { Button, Card, EmptyState, Header, Row, Screen, T, useHaptics } from '@/components/ui';
 import { formatBytes, formatCount } from '@/lib/format';
 import type { Group } from '@/lib/grouping';
-import { OLD_SCREENSHOT_MS, useInsights, type ListKind } from '@/lib/insights';
+import { useInsights, type ListKind } from '@/lib/insights';
 import { sortBy } from '@/lib/sort';
 import { useActions, useLibrary, useScan, useSizes } from '@/lib/store';
 import { useTheme } from '@/lib/theme';
 import type { LibItem, SortKey } from '@/lib/types';
 import { useNow } from '@/lib/useNow';
+import { openViewer } from '@/lib/viewer';
 
 type GroupKind = 'duplicates' | 'similar';
 type Kind = GroupKind | ListKind;
@@ -61,7 +64,7 @@ export const REVIEW_META: Record<Kind, Meta> = {
     icon: 'phone',
     empty: 'No screenshots',
     emptyBody: 'Screenshots you take will show up here so you can clear them in one go.',
-    hint: 'Screenshots older than 30 days are ticked. Tap to change.',
+    hint: 'Pick how many days to keep, or tap screenshots one by one.',
     sort: 'newest',
   },
   videos: {
@@ -141,6 +144,9 @@ export const REVIEW_META: Record<Kind, Meta> = {
 };
 
 const GAP = 6;
+const DAY = 86400000;
+/** Screenshot shortcuts: keep only the last N days. */
+const KEEP_DAYS = [7, 30, 90] as const;
 
 function isKind(k: unknown): k is Kind {
   return typeof k === 'string' && k in REVIEW_META;
@@ -150,10 +156,39 @@ export default function Review() {
   const params = useLocalSearchParams<{ kind?: string }>();
   const kind: Kind = isKind(params.kind) ? params.kind : 'duplicates';
   const meta = REVIEW_META[kind];
+  const { library } = useLibrary();
+  const { startScan } = useActions();
+  const insights = useInsights();
+  const fraction = meta.quality ? insights.qualityFraction : insights.scannedFraction;
+
+  // Scan-based tools need fingerprints: start (or resume) the scan once when this screen opens.
+  const autoStarted = useRef(false);
+  useEffect(() => {
+    if (!meta.scan || autoStarted.current || library.status !== 'ready') return;
+    autoStarted.current = true;
+    if (fraction < 1) startScan({ quality: !!meta.quality });
+  }, [meta.scan, meta.quality, library.status, fraction, startScan]);
+
+  const empty = (
+    <ReviewEmpty
+      icon={meta.icon}
+      notScanned={!!meta.scan && fraction === 0}
+      scanTool={!!meta.scan}
+      title={meta.empty}
+      body={meta.emptyBody}
+      onScan={() => startScan({ quality: !!meta.quality })}
+    />
+  );
+  // Similar photos have three choices each (keep, compress, trash); everything else is ticked for the trash.
+  return kind === 'similar' ? <SimilarReview empty={empty} /> : <SelectReview kind={kind} empty={empty} />;
+}
+
+function SelectReview({ kind, empty }: { kind: Exclude<Kind, 'similar'>; empty: React.ReactElement }) {
+  const meta = REVIEW_META[kind];
   const c = useTheme();
-  const { byId, library } = useLibrary();
+  const { byId } = useLibrary();
   const { sizeOf } = useSizes();
-  const { ensureSizes, trashMany, startScan } = useActions();
+  const { ensureSizes, trashMany } = useActions();
   const insights = useInsights();
   const haptic = useHaptics();
   const { width } = useWindowDimensions();
@@ -161,22 +196,13 @@ export default function Review() {
   const [moved, setMoved] = useState<{ count: number; bytes: number } | null>(null);
   const [folder, setFolder] = useState<string | null>(null);
   const [sort, setSort] = useSort(`review:${kind}`, meta.sort);
-  const grouped = kind === 'duplicates' || kind === 'similar';
-
-  // Scan-based tools need fingerprints: start (or resume) the scan once when this screen opens.
-  const autoStarted = useRef(false);
-  useEffect(() => {
-    if (!meta.scan || autoStarted.current || library.status !== 'ready') return;
-    autoStarted.current = true;
-    const fraction = meta.quality ? insights.qualityFraction : insights.scannedFraction;
-    if (fraction < 1) startScan({ quality: !!meta.quality });
-  }, [meta.scan, meta.quality, library.status, insights.scannedFraction, insights.qualityFraction, startScan]);
+  const grouped = kind === 'duplicates';
+  const [keepDays, setKeepDays] = useState<number | null>(30);
 
   const now = useNow();
 
   const groups: Group[] = useMemo(() => {
     if (!grouped) return [];
-    const raw = kind === 'duplicates' ? insights.duplicates : insights.similar;
     const saving = (g: Group) => {
       let s = 0;
       for (const id of g.ids) {
@@ -186,8 +212,8 @@ export default function Review() {
       }
       return s;
     };
-    return sortBy(raw, sort, saving, (g) => byId.get(g.best)?.created ?? 0);
-  }, [grouped, kind, insights.duplicates, insights.similar, sort, byId, sizeOf]);
+    return sortBy(insights.duplicates, sort, saving, (g) => byId.get(g.best)?.created ?? 0);
+  }, [grouped, insights.duplicates, sort, byId, sizeOf]);
 
   const allFlat: LibItem[] = useMemo(() => (grouped ? [] : insights.lists[kind as ListKind]), [grouped, insights.lists, kind]);
 
@@ -209,13 +235,12 @@ export default function Review() {
     if (grouped) {
       for (const g of groups) for (const id of g.ids) m.set(id, id !== g.best);
     } else if (kind === 'screenshots') {
-      const cutoff = now - OLD_SCREENSHOT_MS;
-      for (const i of flat) m.set(i.id, i.created < cutoff);
+      for (const i of flat) m.set(i.id, keepDays !== null && i.created < now - keepDays * DAY);
     } else {
       for (const i of flat) m.set(i.id, false);
     }
     return m;
-  }, [grouped, groups, flat, kind, now]);
+  }, [grouped, groups, flat, kind, now, keepDays]);
 
   const isSel = useCallback((id: string) => overrides.get(id) ?? defaults.get(id) ?? false, [overrides, defaults]);
 
@@ -273,29 +298,54 @@ export default function Review() {
     setMoved({ count: added, bytes: selection.bytes });
   };
 
+  /** Always asks first: moving hundreds of photos with one tap must never happen by accident. */
   const onTrash = () => {
-    if (selection.items.length === 0) return;
-    if (grouped) {
-      const whole = groups.filter((g) => g.ids.every((id) => isSel(id))).length;
-      if (whole > 0) {
-        Alert.alert(
-          'Every copy selected',
-          `In ${whole} set${whole === 1 ? '' : 's'} you ticked every photo, so no copy would be kept. Move them all to the trash anyway?`,
-          [
-            { text: 'Go back', style: 'cancel' },
-            { text: 'Move all', style: 'destructive', onPress: commitTrash },
-          ]
-        );
-        return;
-      }
-    }
-    commitTrash();
+    const n = selection.items.length;
+    if (n === 0) return;
+    const whole = grouped ? groups.filter((g) => g.ids.every((id) => isSel(id))).length : 0;
+    const what = `${formatCount(n)} ${n === 1 ? 'item' : 'items'} (${formatBytes(selection.bytes)})`;
+    const body = [
+      grouped && groups.length > 1 ? `Ticked photos across ${formatCount(groups.filter((g) => g.ids.some((id) => isSel(id))).length)} sets go to the trash.` : '',
+      whole > 0 ? `In ${formatCount(whole)} set${whole === 1 ? '' : 's'} every photo is ticked, so none of it is kept.` : '',
+      'You can restore them from the trash until you empty it.',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    haptic('warning');
+    Alert.alert(`Move ${what} to the trash?`, body, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Move to trash', style: 'destructive', onPress: commitTrash },
+    ]);
   };
+
+  const pickDays = (days: number | null) => {
+    haptic('select');
+    setKeepDays(days);
+    setOverrides(new Map());
+  };
+
+  // The viewer calls back later, so it must read the latest selection.
+  const latest = useRef({ isSel, toggle, flat, byId });
+  useEffect(() => {
+    latest.current = { isSel, toggle, flat, byId };
+  }, [isSel, toggle, flat, byId]);
+  const view = useCallback((items: LibItem[], id: string) => {
+    openViewer({
+      items,
+      index: items.findIndex((i) => i.id === id),
+      mode: 'view',
+      pick: { isOn: (x) => latest.current.isSel(x), toggle: (x) => latest.current.toggle(x) },
+    });
+  }, []);
+  const openFlat = useCallback((id: string) => view(latest.current.flat, id), [view]);
+  const openGroup = useCallback(
+    (g: Group, id: string) => view(g.ids.map((x) => latest.current.byId.get(x)).filter((x): x is LibItem => !!x), id),
+    [view]
+  );
 
   const cols = grouped ? 3 : meta.wide ? 2 : 3;
   const size = Math.floor((width - 40 - (grouped ? 28 : 0) - GAP * (cols - 1)) / cols);
   const total = grouped ? groups.length : flat.length;
-  const notScanned = !!meta.scan && (meta.quality ? insights.qualityFraction : insights.scannedFraction) === 0;
 
   const subtitle = total
     ? grouped
@@ -324,30 +374,30 @@ export default function Review() {
       {folders.length > 1 ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
           {[['All', allFlat.length] as [string, number], ...folders].map(([name, count]) => {
-            const active = name === 'All' ? folder === null : folder === name;
             return (
-              <Pressable
+              <Chip
                 key={name}
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
+                label={`${name} · ${formatCount(count)}`}
+                active={name === 'All' ? folder === null : folder === name}
                 onPress={() => setFolder(name === 'All' ? null : name)}
-                style={{
-                  paddingHorizontal: 12,
-                  height: 32,
-                  borderRadius: 16,
-                  justifyContent: 'center',
-                  backgroundColor: active ? c.text : c.surface,
-                  borderWidth: 1,
-                  borderColor: active ? c.text : c.border,
-                }}
-              >
-                <T variant="caption" color={active ? c.bg : c.textSec} style={{ fontWeight: '600' }}>
-                  {name} · {formatCount(count)}
-                </T>
-              </Pressable>
+              />
             );
           })}
         </ScrollView>
+      ) : null}
+      {kind === 'screenshots' && total > 0 ? (
+        <View style={{ gap: 6 }}>
+          <T variant="small" style={{ fontWeight: '700' }}>
+            Keep only the last
+          </T>
+          <Row style={{ flexWrap: 'wrap' }}>
+            {KEEP_DAYS.map((d) => (
+              <Chip key={d} label={`${d} days`} active={keepDays === d} onPress={() => pickDays(d)} />
+            ))}
+            <Chip label="None" active={keepDays === 0} onPress={() => pickDays(0)} />
+            <Chip label="All of them" active={keepDays === null} onPress={() => pickDays(null)} />
+          </Row>
+        </View>
       ) : null}
       {total > 0 ? <SortBar value={sort} onChange={setSort} /> : null}
       {total > 0 ? (
@@ -366,34 +416,24 @@ export default function Review() {
   );
 
   const renderGroup = useCallback(
-    ({ item: g }: { item: Group }) => {
-      const items = g.ids.map((id) => byId.get(id)).filter((x): x is LibItem => !!x);
-      const extra = items.reduce((a, it) => a + (it.id === g.best ? 0 : sizeOf(it)), 0);
-      return (
-        <Card style={{ padding: 14, gap: 10 }}>
-          <Row style={{ justifyContent: 'space-between' }}>
-            <T variant="small" style={{ fontWeight: '700' }}>
-              {items.length} {kind === 'duplicates' ? 'copies' : 'shots'}
-            </T>
-            <T variant="caption" color={c.keepText}>
-              Save {formatBytes(extra)}
-            </T>
-          </Row>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: GAP }}>
-            {items.map((it) => (
-              <SelectThumb key={it.id} item={it} size={size} selected={isSel(it.id)} onToggle={toggle} best={it.id === g.best} bytes={sizeOf(it)} />
-            ))}
-          </View>
-        </Card>
-      );
-    },
-    [byId, sizeOf, kind, c.keepText, size, isSel, toggle]
+    ({ item: g }: { item: Group }) => (
+      <GroupCard
+        group={g}
+        bits={g.ids.map((id) => (isSel(id) ? '1' : '0')).join('')}
+        byId={byId}
+        sizeOf={sizeOf}
+        size={size}
+        onToggle={toggle}
+        onOpen={openGroup}
+      />
+    ),
+    [byId, sizeOf, size, isSel, toggle, openGroup]
   );
 
   const renderFlat = useCallback(
     ({ item }: { item: LibItem }) => (
       <View style={{ width: size }}>
-        <SelectThumb item={item} size={size} selected={isSel(item.id)} onToggle={toggle} bytes={sizeOf(item)} />
+        <SelectThumb item={item} size={size} selected={isSel(item.id)} onToggle={toggle} bytes={sizeOf(item)} onOpen={openFlat} />
         {meta.wide || item.kind === 'video' ? (
           <T variant="caption" color={c.textSec} style={{ marginTop: 4, fontWeight: '600' }} numberOfLines={1}>
             {formatBytes(sizeOf(item))}
@@ -401,11 +441,7 @@ export default function Review() {
         ) : null}
       </View>
     ),
-    [size, isSel, toggle, sizeOf, meta.wide, c.textSec]
-  );
-
-  const empty = (
-    <ReviewEmpty icon={meta.icon} notScanned={notScanned} scanTool={!!meta.scan} title={meta.empty} body={meta.emptyBody} onScan={() => startScan({ quality: !!meta.quality })} />
+    [size, isSel, toggle, sizeOf, meta.wide, c.textSec, openFlat]
   );
 
   return (
@@ -413,17 +449,17 @@ export default function Review() {
       padded={false}
       footer={
         total > 0 ? (
-          <Button
-            label={
-              selection.items.length
-                ? `Move ${formatCount(selection.items.length)} to trash · ${formatBytes(selection.bytes)}`
-                : 'Select items to remove'
-            }
-            kind="danger"
-            icon="trash"
-            disabled={selection.items.length === 0}
-            onPress={onTrash}
-          />
+            <Button
+              label={
+                selection.items.length
+                  ? `Move ${formatCount(selection.items.length)} to trash · ${formatBytes(selection.bytes)}`
+                  : 'Select items to remove'
+              }
+              kind="danger"
+              icon="trash"
+              disabled={selection.items.length === 0}
+              onPress={onTrash}
+            />
         ) : undefined
       }
     >
@@ -465,6 +501,56 @@ export default function Review() {
     </Screen>
   );
 }
+
+/**
+ * One set of look-alikes. Memoized on `bits` (which of its photos are ticked), so ticking a
+ * photo re-renders only its own set, not every set on screen.
+ */
+const GroupCard = memo(function GroupCard({
+  group: g,
+  bits,
+  byId,
+  sizeOf,
+  size,
+  onToggle,
+  onOpen,
+}: {
+  group: Group;
+  bits: string;
+  byId: Map<string, LibItem>;
+  sizeOf: (i: LibItem) => number;
+  size: number;
+  onToggle: (id: string) => void;
+  onOpen: (g: Group, id: string) => void;
+}) {
+  const c = useTheme();
+  const open = useCallback((id: string) => onOpen(g, id), [g, onOpen]);
+  const items: { it: LibItem; sel: boolean }[] = [];
+  let extra = 0;
+  g.ids.forEach((id, i) => {
+    const it = byId.get(id);
+    if (!it) return;
+    items.push({ it, sel: bits[i] === '1' });
+    if (id !== g.best) extra += sizeOf(it);
+  });
+  return (
+    <Card style={{ padding: 14, gap: 10 }}>
+      <Row style={{ justifyContent: 'space-between' }}>
+        <T variant="small" style={{ fontWeight: '700' }}>
+          {items.length} copies
+        </T>
+        <T variant="caption" color={c.keepText}>
+          Save {formatBytes(extra)}
+        </T>
+      </Row>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: GAP }}>
+        {items.map(({ it, sel }) => (
+          <SelectThumb key={it.id} item={it} size={size} selected={sel} onToggle={onToggle} best={it.id === g.best} bytes={sizeOf(it)} onOpen={open} />
+        ))}
+      </View>
+    </Card>
+  );
+});
 
 /** Empty state; only this part follows scan progress. */
 function ReviewEmpty({

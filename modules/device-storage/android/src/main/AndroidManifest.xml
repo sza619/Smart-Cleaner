@@ -13,6 +13,40 @@
   <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
       tools:ignore="ScopedStorage" />
 
-  <!-- Android 10 needs this to read file paths outside the media folders. -->
-  <application android:requestLegacyExternalStorage="true" />
+  <!-- File scans and photo compression keep running in the background, with their progress
+       in a notification. -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <!-- Keeps a running job going when the screen turns off. -->
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
+  <!-- Offered (never required) so phone makers' battery savers don't stop long jobs. -->
+  <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+  <!-- Weekly reminder stays scheduled after a restart. -->
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+  <!-- Lets compressed copies keep the place a photo was taken. -->
+  <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
+
+  <!-- Android 10 needs requestLegacyExternalStorage to read file paths outside the media folders. -->
+  <application android:requestLegacyExternalStorage="true">
+    <service
+        android:name="expo.modules.devicestorage.WorkService"
+        android:exported="false"
+        android:foregroundServiceType="dataSync|mediaProcessing" />
+    <service
+        android:name="expo.modules.devicestorage.ReminderJob"
+        android:exported="false"
+        android:permission="android.permission.BIND_JOB_SERVICE" />
+    <!-- Hands one file at a time, read-only, to the app the user opens it with. -->
+    <provider
+        android:name="expo.modules.devicestorage.OpenFileProvider"
+        android:authorities="${applicationId}.OpenFileProvider"
+        android:exported="false"
+        android:grantUriPermissions="true">
+      <meta-data
+          android:name="android.support.FILE_PROVIDER_PATHS"
+          android:resource="@xml/device_storage_open_paths" />
+    </provider>
+  </application>
 </manifest>

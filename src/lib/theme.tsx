@@ -36,6 +36,8 @@ export type Palette = {
   blueSoft: string;
   overlay: string;
   scrim: string;
+  /** Chart series in fixed order (checked for color-blind separation on `surface`). */
+  series: readonly [string, string, string, string, string];
 };
 
 export const dark: Palette = {
@@ -71,6 +73,7 @@ export const dark: Palette = {
   blueSoft: '#13263D',
   overlay: 'rgba(10,10,16,0.82)',
   scrim: 'rgba(0,0,0,0.6)',
+  series: ['#338CED', '#E76624', '#00A888', '#D28E05', '#E24D8B'],
 };
 
 export const light: Palette = {
@@ -106,6 +109,7 @@ export const light: Palette = {
   blueSoft: '#E3EEFC',
   overlay: 'rgba(20,20,28,0.72)',
   scrim: 'rgba(0,0,0,0.4)',
+  series: ['#257DE0', '#F47230', '#00B894', '#F2A600', '#EE7FAC'],
 };
 
 export const fonts = {

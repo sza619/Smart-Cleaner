@@ -1,17 +1,26 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, AppState, FlatList, Pressable, ScrollView, View } from 'react-native';
+import { useLocalSearchParams } from 'expo-router';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, AppState, FlatList, Pressable, ScrollView, View } from 'react-native';
+import Animated, { FadeIn, FadeInDown, FadeOutUp } from 'react-native-reanimated';
 
+import { Chip } from '@/components/Chip';
+import { FileRow, ROW } from '@/components/FileRow';
 import { Icon, type IconName } from '@/components/Icon';
 import { OptIn } from '@/components/OptIn';
 import { SortBar, useSort } from '@/components/SortBar';
-import { Button, EmptyState, Header, Row, Screen, T, useHaptics } from '@/components/ui';
-import { DeviceStorage, deviceStorageAvailable, type EmptyDir, type FileEntry, type FileKind, type FileScan } from '@/lib/deviceStorage';
-import { formatBytes, formatCount, formatDate } from '@/lib/format';
+import { Button, Card, EmptyState, Header, Row, Screen, T, useHaptics } from '@/components/ui';
+import { BackgroundNote, PulseOrb, SmoothBar, Stat } from '@/components/WorkProgress';
+import { DeviceStorage, deviceStorageAvailable, type ChatPile, type EmptyDir, type FileEntry } from '@/lib/deviceStorage';
+import { formatEta } from '@/lib/eta';
+import { agoLabel, formatBytes, formatCount } from '@/lib/format';
+import { kindOf, openEntry, shortFolder, type Entry } from '@/lib/preview';
 import { sortBy } from '@/lib/sort';
 import { useActions, useSettings } from '@/lib/store';
-import { useTheme, type Palette } from '@/lib/theme';
+import { useTheme } from '@/lib/theme';
+import { useFileScan, withoutFiles, type FileScanView } from '@/lib/useFileScan';
+import { useNow } from '@/lib/useNow';
 
-type Category = 'large' | 'downloads' | 'apk' | 'document' | 'archive' | 'audio' | 'empty';
+type Category = 'chat' | 'duplicates' | 'large' | 'downloads' | 'apk' | 'document' | 'archive' | 'audio' | 'empty';
 
 const LARGE_FILE = 50 * 1024 * 1024;
 
@@ -22,37 +31,27 @@ const CATEGORIES: { key: Category; label: string; icon: IconName; hint: string }
   { key: 'document', label: 'Documents', icon: 'file', hint: 'PDFs, Office files, text and e-books.' },
   { key: 'archive', label: 'Archives', icon: 'archive', hint: 'ZIP, RAR, 7z and other archives.' },
   { key: 'audio', label: 'Audio', icon: 'music', hint: 'Music, voice notes and recordings, including WhatsApp voice notes.' },
+  { key: 'chat', label: 'WhatsApp & Telegram', icon: 'chat', hint: 'Photos, videos, voice notes and documents from chats. Deleted ones can no longer be opened in the chat.' },
+  { key: 'duplicates', label: 'Duplicate files', icon: 'copy', hint: 'Files with exactly the same contents. "Select extras" keeps the oldest copy of each.' },
   { key: 'empty', label: 'Empty folders', icon: 'folder', hint: 'Folders with nothing in them.' },
 ];
 
-const KIND_ICON: Record<FileKind, IconName> = {
-  apk: 'package',
-  document: 'file',
-  archive: 'archive',
-  audio: 'music',
-  image: 'image',
-  video: 'video',
-  other: 'file',
-};
-
-const ROW = 64;
-
-/** A file or an empty folder, in one list shape. */
-type Entry = { path: string; name: string; size: number; modified: number; icon: IconName; folder: string };
+const PILES: { key: ChatPile; label: string }[] = [
+  { key: 'video', label: 'Videos' },
+  { key: 'photo', label: 'Photos' },
+  { key: 'sent', label: 'Sent by you' },
+  { key: 'voice', label: 'Voice & audio' },
+  { key: 'status', label: 'Statuses' },
+  { key: 'document', label: 'Documents' },
+];
+const AGES = [0, 30, 180] as const;
+const DAY = 86400000;
 
 function inCategory(f: FileEntry, cat: Category): boolean {
   if (cat === 'large') return f.size >= LARGE_FILE;
   if (cat === 'downloads') return f.downloads;
+  if (cat === 'chat') return !!f.chat;
   return f.kind === cat;
-}
-
-/** "Download/Telegram" from "/storage/emulated/0/Download/Telegram/file.pdf". */
-function shortFolder(path: string): string {
-  const parts = path.split('/');
-  parts.pop();
-  const i = parts.indexOf('0');
-  const rel = (i >= 0 ? parts.slice(i + 1) : parts.slice(-2)).join('/');
-  return rel || 'Phone storage';
 }
 
 export default function Files() {
@@ -104,9 +103,9 @@ export default function Files() {
         <OptIn
           icon="folder"
           title="Clean up files"
-          body="Find large files, old downloads, APK installers, documents, archives, audio and empty folders."
+          body="Find large files, old downloads, APK installers, documents, WhatsApp and Telegram media, duplicate files and empty folders."
           points={[
-            'Needs "All files access", which you turn on in the next screen. Keep or Toss only reads file names, sizes and dates.',
+            'Needs "All files access", which you turn on in the next screen. Keep or Toss reads file names, sizes and dates, and compares the contents of same-sized files to find duplicates.',
             'Nothing is uploaded and nothing is deleted unless you select it and confirm.',
             'Deleted files are gone for good: they do not go to the app trash.',
           ]}
@@ -132,37 +131,24 @@ export default function Files() {
 function FileBrowser() {
   const c = useTheme();
   const haptic = useHaptics();
-  const [scan, setScan] = useState<FileScan | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [cat, setCat] = useState<Category>('large');
+  const job = useFileScan();
+  const { scan, setScan } = job;
+  const params = useLocalSearchParams<{ cat?: string }>();
+  const now = useNow();
+  const { recordCleanup } = useActions();
+  const [cat, setCat] = useState<Category>(() => CATEGORIES.find((k) => k.key === params.cat)?.key ?? 'large');
+  const [pile, setPile] = useState<ChatPile | null>(null);
+  const [age, setAge] = useState<number>(0);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [busy, setBusy] = useState(false);
   const [sort, setSort] = useSort('files', 'largest');
-
-  const [scanKey, setScanKey] = useState(0);
-
-  useEffect(() => {
-    let alive = true;
-    DeviceStorage.scanFiles().then(
-      (r) => {
-        if (!alive) return;
-        setError(null);
-        setScan(r);
-      },
-      (e) => {
-        if (alive) setError(e instanceof Error ? e.message : String(e));
-      }
-    );
-    return () => {
-      alive = false;
-    };
-  }, [scanKey]);
+  const running = !!job.status?.running;
 
   const rescan = () => {
-    setError(null);
-    setScan(null);
+    if (running) return;
+    haptic('light');
     setSelected(new Set());
-    setScanKey((k) => k + 1);
+    job.start();
   };
 
   const stats = useMemo(() => {
@@ -171,11 +157,15 @@ function FileBrowser() {
     if (!scan) return out;
     for (const f of scan.files) {
       for (const k of CATEGORIES) {
-        if (k.key !== 'empty' && inCategory(f, k.key)) {
+        if (k.key !== 'empty' && k.key !== 'duplicates' && inCategory(f, k.key)) {
           out[k.key].count++;
           out[k.key].bytes += f.size;
         }
       }
+    }
+    for (const d of scan.duplicates ?? []) {
+      out.duplicates.count += d.copies.length - 1;
+      out.duplicates.bytes += d.size * (d.copies.length - 1);
     }
     out.empty.count = scan.emptyDirs.length;
     return out;
@@ -183,14 +173,36 @@ function FileBrowser() {
 
   const entries: Entry[] = useMemo(() => {
     if (!scan) return [];
+    if (cat === 'duplicates') {
+      // Copies stay next to each other, biggest waste first.
+      return (scan.duplicates ?? []).flatMap((d) =>
+        d.copies.map((x, i) => {
+          const name = x.path.slice(x.path.lastIndexOf('/') + 1);
+          return {
+            path: x.path,
+            name,
+            size: d.size,
+            modified: x.modified,
+            kind: kindOf(name),
+            folder: shortFolder(x.path),
+            copy: i === 0 ? 'Oldest copy' : `Copy ${i + 1} of ${d.copies.length}`,
+          };
+        })
+      );
+    }
     const list: Entry[] =
       cat === 'empty'
-        ? scan.emptyDirs.map((d: EmptyDir) => ({ path: d.path, name: d.name, size: 0, modified: d.modified, icon: 'folder', folder: shortFolder(d.path) }))
+        ? scan.emptyDirs.map((d: EmptyDir) => ({ path: d.path, name: d.name, size: 0, modified: d.modified, kind: 'folder' as const, folder: shortFolder(d.path) }))
         : scan.files
-            .filter((f) => inCategory(f, cat))
-            .map((f) => ({ path: f.path, name: f.name, size: f.size, modified: f.modified, icon: KIND_ICON[f.kind], folder: shortFolder(f.path) }));
+            .filter((f) => inCategory(f, cat) && (cat !== 'chat' || ((!pile || f.chat === pile) && (!age || now - f.modified > age * DAY))))
+            .map((f) => ({ path: f.path, name: f.name, size: f.size, modified: f.modified, kind: f.kind, folder: shortFolder(f.path) }));
     return sortBy(list, sort, (e) => e.size, (e) => e.modified);
-  }, [scan, cat, sort]);
+  }, [scan, cat, sort, pile, age, now]);
+
+  const latest = useRef({ entries, selected });
+  useEffect(() => {
+    latest.current = { entries, selected };
+  }, [entries, selected]);
 
   const visibleSelected = useMemo(() => entries.filter((e) => selected.has(e.path)), [entries, selected]);
   const selBytes = visibleSelected.reduce((a, e) => a + e.size, 0);
@@ -208,6 +220,11 @@ function FileBrowser() {
     [haptic]
   );
 
+  const view = useCallback(
+    (e: Entry) => openEntry(e, latest.current.entries, { isOn: (p) => latest.current.selected.has(p), toggle }),
+    [toggle]
+  );
+
   const changeCat = (k: Category) => {
     if (k === cat) return;
     haptic('select');
@@ -221,15 +238,8 @@ function FileBrowser() {
     try {
       const r = await DeviceStorage.deleteFiles(paths);
       const gone = new Set(paths.filter((p) => !r.failed.includes(p)));
-      setScan((s) =>
-        s
-          ? {
-              ...s,
-              files: s.files.filter((f) => !gone.has(f.path)),
-              emptyDirs: s.emptyDirs.filter((d) => !gone.has(d.path)),
-            }
-          : s
-      );
+      setScan((s) => (s ? withoutFiles(s, gone) : s));
+      if (cat !== 'empty') recordCleanup('files', r.deleted, r.bytes);
       setSelected(new Set());
       haptic(r.failed.length ? 'warning' : 'success');
       Alert.alert(
@@ -246,9 +256,11 @@ function FileBrowser() {
   const confirmDelete = () => {
     if (!visibleSelected.length) return;
     const n = visibleSelected.length;
+    const wiped =
+      cat === 'duplicates' ? (scan?.duplicates ?? []).filter((d) => d.copies.every((x) => selected.has(x.path))).length : 0;
     Alert.alert(
       `Delete ${formatCount(n)} ${cat === 'empty' ? 'folder' : 'file'}${n === 1 ? '' : 's'}?`,
-      `${selBytes ? `This frees ${formatBytes(selBytes)}. ` : ''}Files are deleted permanently and can't be restored.`,
+      `${wiped ? `For ${formatCount(wiped)} file${wiped === 1 ? '' : 's'}, every copy is selected, so nothing of it is kept. ` : ''}${selBytes ? `This frees ${formatBytes(selBytes)}. ` : ''}Files are deleted permanently and can't be restored.`,
       [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Delete', style: 'destructive', onPress: doDelete },
@@ -258,10 +270,12 @@ function FileBrowser() {
 
   const meta = CATEGORIES.find((k) => k.key === cat)!;
   const allSelected = entries.length > 0 && visibleSelected.length === entries.length;
+  const extras = cat === 'duplicates' ? entries.filter((e) => e.copy !== 'Oldest copy') : entries;
+  const extrasSelected = cat === 'duplicates' ? visibleSelected.length > 0 : allSelected;
 
   const renderItem = useCallback(
-    ({ item }: { item: Entry }) => <FileRow entry={item} selected={selected.has(item.path)} onToggle={toggle} c={c} />,
-    [selected, toggle, c]
+    ({ item }: { item: Entry }) => <FileRow entry={item} selected={selected.has(item.path)} onToggle={toggle} onOpen={view} />,
+    [selected, toggle, view]
   );
 
   const getItemLayout = useCallback(
@@ -273,15 +287,10 @@ function FileBrowser() {
     return (
       <Screen>
         <Header title="Files" />
-        {error ? (
-          <EmptyState icon="folder" title="Couldn't read your files" body={error} action={<Button label="Try again" onPress={rescan} />} />
+        {job.loading ? null : job.error && !running ? (
+          <EmptyState icon="folder" title="Couldn't read your files" body={job.error} action={<Button label="Try again" onPress={rescan} />} />
         ) : (
-          <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 }}>
-            <ActivityIndicator color={c.accent} />
-            <T variant="small" color={c.muted}>
-              Looking through your files…
-            </T>
-          </View>
+          <ScanHero job={job} />
         )}
       </Screen>
     );
@@ -305,13 +314,20 @@ function FileBrowser() {
       <View style={{ paddingHorizontal: 20 }}>
         <Header
           title="Files"
-          subtitle={`${formatCount(scan.totalFiles)} files · ${formatBytes(scan.totalBytes)}`}
+          subtitle={`${formatCount(scan.totalFiles)} files · ${formatBytes(scan.totalBytes)}${running ? '' : ` · ${agoLabel(scan.scannedAt)}`}`}
           right={
-            <Pressable accessibilityRole="button" accessibilityLabel="Scan again" onPress={rescan} hitSlop={8}>
-              <Icon name="refresh" size={20} color={c.accentText} />
-            </Pressable>
+            running ? undefined : (
+              <Pressable accessibilityRole="button" accessibilityLabel="Scan again" onPress={rescan} hitSlop={8}>
+                <Icon name="refresh" size={20} color={c.accentText} />
+              </Pressable>
+            )
           }
         />
+        {running ? (
+          <Animated.View entering={FadeInDown} exiting={FadeOutUp} style={{ marginBottom: 10 }}>
+            <ScanStrip job={job} />
+          </Animated.View>
+        ) : null}
       </View>
       <View style={{ gap: 10, paddingBottom: 10 }}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingHorizontal: 20 }}>
@@ -349,19 +365,34 @@ function FileBrowser() {
           })}
         </ScrollView>
         <View style={{ paddingHorizontal: 20, gap: 8 }}>
-          {cat !== 'empty' ? <SortBar value={sort} onChange={setSort} /> : null}
+          {cat === 'chat' ? (
+            <>
+              <Row style={{ flexWrap: 'wrap' }}>
+                <Chip label="All" active={pile === null} onPress={() => setPile(null)} />
+                {PILES.map((p) => (
+                  <Chip key={p.key} label={p.label} active={pile === p.key} onPress={() => setPile(p.key)} />
+                ))}
+              </Row>
+              <Row>
+                {AGES.map((d) => (
+                  <Chip key={d} label={d === 0 ? 'Any age' : d === 30 ? 'Over 30 days old' : 'Over 6 months old'} active={age === d} onPress={() => setAge(d)} />
+                ))}
+              </Row>
+            </>
+          ) : null}
+          {cat !== 'empty' && cat !== 'duplicates' ? <SortBar value={sort} onChange={setSort} /> : null}
           <Row style={{ justifyContent: 'space-between' }}>
             <T variant="caption" color={c.muted} style={{ flex: 1 }}>
-              {meta.hint}
+              {meta.hint} Tap to open, tick to select.
             </T>
             {entries.length ? (
               <Pressable
                 accessibilityRole="button"
-                onPress={() => setSelected(allSelected ? new Set() : new Set(entries.map((e) => e.path)))}
+                onPress={() => setSelected(extrasSelected ? new Set() : new Set(extras.map((e) => e.path)))}
                 hitSlop={8}
               >
                 <T variant="small" color={c.accentText} style={{ fontWeight: '700' }}>
-                  {allSelected ? 'Select none' : 'Select all'}
+                  {extrasSelected ? 'Select none' : cat === 'duplicates' ? 'Select extras' : 'Select all'}
                 </T>
               </Pressable>
             ) : null}
@@ -385,53 +416,77 @@ function FileBrowser() {
   );
 }
 
-function FileRow({ entry, selected, onToggle, c }: { entry: Entry; selected: boolean; onToggle: (p: string) => void; c: Palette }) {
+const PHASE_TEXT: Record<string, string> = {
+  idle: 'Getting ready…',
+  index: 'Reading your file index…',
+  walk: 'Checking every folder…',
+  hash: 'Looking for duplicate files…',
+  done: 'Wrapping up…',
+};
+
+/** Full-screen progress before the first results are in. */
+function ScanHero({ job }: { job: FileScanView }) {
+  const c = useTheme();
+  const st = job.status;
+  const phase = st?.phase ?? 'idle';
+  if (st && !st.running && st.startedAt > 0) {
+    // Stopped before the first results were saved.
+    return (
+      <EmptyState
+        icon="folder"
+        title="Scan stopped"
+        body="Nothing was changed. Start again whenever you like; it runs in the background."
+        action={<Button label="Scan files" icon="refresh" onPress={job.start} />}
+      />
+    );
+  }
   return (
-    <Pressable
-      accessibilityRole="checkbox"
-      accessibilityState={{ checked: selected }}
-      accessibilityLabel={`${entry.name}${entry.size ? `, ${formatBytes(entry.size)}` : ''}, in ${entry.folder}`}
-      onPress={() => onToggle(entry.path)}
-      style={({ pressed }) => ({
-        height: ROW,
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 12,
-        borderBottomWidth: 1,
-        borderBottomColor: c.border,
-        opacity: pressed ? 0.8 : 1,
-      })}
-    >
-      <View
-        style={{
-          width: 22,
-          height: 22,
-          borderRadius: 11,
-          borderWidth: selected ? 0 : 1.5,
-          borderColor: c.borderStrong,
-          backgroundColor: selected ? c.del : 'transparent',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        {selected ? <Icon name="check" size={13} color="#fff" strokeWidth={3} /> : null}
-      </View>
-      <View style={{ width: 38, height: 38, borderRadius: 10, backgroundColor: c.surfaceAlt, alignItems: 'center', justifyContent: 'center' }}>
-        <Icon name={entry.icon} size={18} color={c.textSec} />
-      </View>
-      <View style={{ flex: 1 }}>
-        <T variant="small" style={{ fontWeight: '600' }} numberOfLines={1}>
-          {entry.name}
-        </T>
-        <T variant="caption" color={c.muted} numberOfLines={1}>
-          {entry.folder} · {formatDate(entry.modified)}
+    <Animated.View entering={FadeIn.duration(250)} style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 18, paddingHorizontal: 8 }}>
+      <PulseOrb icon="folder" active={!!st?.running} />
+      <View style={{ alignItems: 'center', gap: 4 }}>
+        <T variant="h2">{PHASE_TEXT[phase] ?? PHASE_TEXT.idle}</T>
+        <T variant="small" color={c.muted} style={{ textAlign: 'center' }}>
+          {phase === 'index'
+            ? 'This first step takes a few seconds.'
+            : job.fraction !== null
+              ? `${Math.round(job.fraction * 100)}% · ${formatEta(job.etaMs)}`
+              : 'Working out how long this takes…'}
         </T>
       </View>
-      {entry.size ? (
-        <T variant="small" style={{ fontWeight: '700' }}>
-          {formatBytes(entry.size)}
+      <View style={{ alignSelf: 'stretch' }}>
+        <SmoothBar value={job.fraction ?? 0} indeterminate={job.fraction === null} height={10} />
+      </View>
+      <View style={{ flexDirection: 'row', alignSelf: 'stretch' }}>
+        <Stat value={formatCount(st?.checked ?? 0)} label="items checked" />
+        <Stat value={formatCount(st?.found ?? 0)} label="to review" color={c.accentText} />
+      </View>
+      <BackgroundNote />
+      {st?.running ? <Button label="Stop scanning" kind="ghost" small onPress={job.cancel} /> : null}
+    </Animated.View>
+  );
+}
+
+/** Slim progress shown above the results while a rescan (or the folder pass) runs. */
+function ScanStrip({ job }: { job: FileScanView }) {
+  const c = useTheme();
+  const st = job.status!;
+  return (
+    <Card tone="accent" style={{ gap: 8, paddingVertical: 12 }}>
+      <Row style={{ justifyContent: 'space-between' }}>
+        <T variant="small" style={{ fontWeight: '700', flex: 1 }} numberOfLines={1}>
+          {PHASE_TEXT[st.phase] ?? PHASE_TEXT.idle}
         </T>
-      ) : null}
-    </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="Stop scanning" onPress={job.cancel} hitSlop={10}>
+          <T variant="caption" color={c.accentText} style={{ fontWeight: '700' }}>
+            Stop
+          </T>
+        </Pressable>
+      </Row>
+      <SmoothBar value={job.fraction ?? 0} indeterminate={job.fraction === null} height={5} />
+      <T variant="caption" color={c.textSec} accessibilityLiveRegion="polite">
+        {st.phase === 'hash' ? `${formatCount(st.checked)} of ${formatCount(st.estimate)} compared` : `${formatCount(st.checked)} checked`} · {formatCount(st.found)} found
+        {job.fraction !== null ? ` · ${formatEta(job.etaMs)}` : ''}
+      </T>
+    </Card>
   );
 }

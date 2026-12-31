@@ -1,7 +1,9 @@
 import { Image } from 'expo-image';
+import { useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, AppState, FlatList, Pressable, ScrollView, View } from 'react-native';
 
+import { Chip } from '@/components/Chip';
 import { Icon } from '@/components/Icon';
 import { OptIn } from '@/components/OptIn';
 import { SortBar, useSort } from '@/components/SortBar';
@@ -16,6 +18,7 @@ import { useNow } from '@/lib/useNow';
 import { waitForReturn } from '@/lib/waitForReturn';
 
 type Filter = 'all' | 'unused' | 'large';
+const UNUSED_DAYS = [30, 60, 90] as const;
 const LARGE_APP = 500e6;
 const ROW = 72;
 
@@ -63,7 +66,10 @@ function AppList({ c }: { c: Palette }) {
   const [apps, setApps] = useState<AppInfo[] | null>(null);
   const [usage, setUsage] = useState(() => DeviceStorage.hasUsageAccess());
   const [showSystem, setShowSystem] = useState(false);
-  const [filter, setFilter] = useState<Filter>('all');
+  const params = useLocalSearchParams<{ unused?: string }>();
+  const { recordCleanup } = useActions();
+  const [filter, setFilter] = useState<Filter>(params.unused ? 'unused' : 'all');
+  const [days, setDays] = useState<number>(() => UNUSED_DAYS.find((d) => String(d) === params.unused) ?? 90);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [sort, setSort] = useSort('apps', 'largest');
@@ -95,15 +101,13 @@ function AppList({ c }: { c: Palette }) {
     return () => sub.remove();
   }, [load, usage, progress]);
 
-  const unusedCount = useMemo(() => (apps ?? []).filter((a) => isUnused(a, now, usage)).length, [apps, now, usage]);
-
   const list = useMemo(() => {
     const base = (apps ?? []).filter((a) =>
-      filter === 'unused' ? isUnused(a, now, usage) : filter === 'large' ? appTotalBytes(a) >= LARGE_APP : true
+      filter === 'unused' ? !a.system && isUnused(a, now, usage, days) : filter === 'large' ? appTotalBytes(a) >= LARGE_APP : true
     );
     const date = (a: AppInfo) => (usage ? a.lastUsed : a.installed);
     return sortBy(base, sort, appTotalBytes, date);
-  }, [apps, filter, sort, now, usage]);
+  }, [apps, filter, sort, now, usage, days]);
 
   const selectedApps = useMemo(() => (apps ?? []).filter((a) => selected.has(a.packageName)), [apps, selected]);
   const selectedBytes = selectedApps.reduce((s, a) => s + Math.max(0, appTotalBytes(a)), 0);
@@ -142,6 +146,7 @@ function AppList({ c }: { c: Palette }) {
     setSelected(new Set());
     setApps((prev) => (prev ?? []).filter((a) => !removed.has(a.packageName)));
     if (removed.size) {
+      recordCleanup('apps', removed.size, freed);
       haptic('success');
       Alert.alert('Apps removed', `Uninstalled ${formatCount(removed.size)} app${removed.size === 1 ? '' : 's'}${freed ? `, about ${formatBytes(freed)} freed` : ''}.`);
     }
@@ -193,12 +198,22 @@ function AppList({ c }: { c: Palette }) {
         </Card>
       ) : null}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-        <Chip label={`All · ${formatCount(apps?.length ?? 0)}`} active={filter === 'all'} onPress={() => setFilter('all')} c={c} />
-        {usage ? (
-          <Chip label={`Unused 3+ months · ${formatCount(unusedCount)}`} active={filter === 'unused'} onPress={() => setFilter('unused')} c={c} />
-        ) : null}
-        <Chip label="Over 500 MB" active={filter === 'large'} onPress={() => setFilter('large')} c={c} />
-        <Chip label={showSystem ? 'Hide system apps' : 'Show system apps'} active={showSystem} onPress={() => setShowSystem((v) => !v)} c={c} />
+        <Chip label={`All · ${formatCount(apps?.length ?? 0)}`} active={filter === 'all'} onPress={() => setFilter('all')} />
+        {usage
+          ? UNUSED_DAYS.map((d) => (
+              <Chip
+                key={d}
+                label={`Unused ${d} days`}
+                active={filter === 'unused' && days === d}
+                onPress={() => {
+                  setFilter('unused');
+                  setDays(d);
+                }}
+              />
+            ))
+          : null}
+        <Chip label="Over 500 MB" active={filter === 'large'} onPress={() => setFilter('large')} />
+        <Chip label={showSystem ? 'Hide system apps' : 'Show system apps'} active={showSystem} onPress={() => setShowSystem((v) => !v)} />
       </ScrollView>
       <SortBar value={sort} onChange={setSort} labels={dateLabels} />
       <T variant="caption" color={c.muted}>
@@ -273,29 +288,6 @@ function AppList({ c }: { c: Palette }) {
         />
       )}
     </Screen>
-  );
-}
-
-function Chip({ label, active, onPress, c }: { label: string; active: boolean; onPress: () => void; c: Palette }) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ selected: active }}
-      onPress={onPress}
-      style={{
-        paddingHorizontal: 12,
-        height: 32,
-        borderRadius: 16,
-        justifyContent: 'center',
-        backgroundColor: active ? c.text : c.surface,
-        borderWidth: 1,
-        borderColor: active ? c.text : c.border,
-      }}
-    >
-      <T variant="caption" color={active ? c.bg : c.textSec} style={{ fontWeight: '600' }}>
-        {label}
-      </T>
-    </Pressable>
   );
 }
 
