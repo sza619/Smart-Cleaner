@@ -4,21 +4,21 @@ import { Alert, AppState, FlatList, Pressable, ScrollView, View } from 'react-na
 import Animated, { FadeIn, FadeInDown, FadeOutUp } from 'react-native-reanimated';
 
 import { Chip } from '@/components/Chip';
+import { FileRow, ROW } from '@/components/FileRow';
 import { Icon, type IconName } from '@/components/Icon';
 import { OptIn } from '@/components/OptIn';
 import { SortBar, useSort } from '@/components/SortBar';
 import { Button, Card, EmptyState, Header, Row, Screen, T, useHaptics } from '@/components/ui';
 import { BackgroundNote, PulseOrb, SmoothBar, Stat } from '@/components/WorkProgress';
-import { DeviceStorage, deviceStorageAvailable, type ChatPile, type EmptyDir, type FileEntry, type FileKind } from '@/lib/deviceStorage';
+import { DeviceStorage, deviceStorageAvailable, type ChatPile, type EmptyDir, type FileEntry } from '@/lib/deviceStorage';
 import { formatEta } from '@/lib/eta';
-import { agoLabel, formatBytes, formatCount, formatDate } from '@/lib/format';
+import { agoLabel, formatBytes, formatCount } from '@/lib/format';
+import { kindOf, openEntry, shortFolder, type Entry } from '@/lib/preview';
 import { sortBy } from '@/lib/sort';
 import { useActions, useSettings } from '@/lib/store';
-import { useTheme, type Palette } from '@/lib/theme';
-import type { LibItem } from '@/lib/types';
+import { useTheme } from '@/lib/theme';
 import { useFileScan, withoutFiles, type FileScanView } from '@/lib/useFileScan';
 import { useNow } from '@/lib/useNow';
-import { openViewer } from '@/lib/viewer';
 
 type Category = 'chat' | 'duplicates' | 'large' | 'downloads' | 'apk' | 'document' | 'archive' | 'audio' | 'empty';
 
@@ -47,59 +47,11 @@ const PILES: { key: ChatPile; label: string }[] = [
 const AGES = [0, 30, 180] as const;
 const DAY = 86400000;
 
-const KIND_ICON: Record<FileKind, IconName> = {
-  apk: 'package',
-  document: 'file',
-  archive: 'archive',
-  audio: 'music',
-  image: 'image',
-  video: 'video',
-  other: 'file',
-};
-
-const ROW = 64;
-
-/** A file or an empty folder, in one list shape. */
-type Entry = { path: string; name: string; size: number; modified: number; icon: IconName; folder: string; media?: 'photo' | 'video'; copy?: string };
-
 function inCategory(f: FileEntry, cat: Category): boolean {
   if (cat === 'large') return f.size >= LARGE_FILE;
   if (cat === 'downloads') return f.downloads;
   if (cat === 'chat') return !!f.chat;
   return f.kind === cat;
-}
-
-const MEDIA_EXT = { photo: /\.(jpe?g|png|webp|gif|heic|heif)$/i, video: /\.(mp4|m4v|mov|mkv|webm|3gp)$/i };
-
-function mediaOf(name: string): Entry['media'] {
-  return MEDIA_EXT.photo.test(name) ? 'photo' : MEDIA_EXT.video.test(name) ? 'video' : undefined;
-}
-
-/** So the viewer can show a file that isn't in the photo library. */
-function asItem(e: Entry): LibItem {
-  return {
-    id: `file://${e.path.split('/').map(encodeURIComponent).join('/')}`,
-    kind: e.media ?? 'photo',
-    filename: e.name,
-    width: 0,
-    height: 0,
-    duration: 0,
-    created: e.modified,
-    modified: e.modified,
-    screenshot: false,
-    live: false,
-    folder: e.folder,
-    bytes: e.size,
-  };
-}
-
-/** "Download/Telegram" from "/storage/emulated/0/Download/Telegram/file.pdf". */
-function shortFolder(path: string): string {
-  const parts = path.split('/');
-  parts.pop();
-  const i = parts.indexOf('0');
-  const rel = (i >= 0 ? parts.slice(i + 1) : parts.slice(-2)).join('/');
-  return rel || 'Phone storage';
 }
 
 export default function Files() {
@@ -226,15 +178,13 @@ function FileBrowser() {
       return (scan.duplicates ?? []).flatMap((d) =>
         d.copies.map((x, i) => {
           const name = x.path.slice(x.path.lastIndexOf('/') + 1);
-          const media = mediaOf(name);
           return {
             path: x.path,
             name,
             size: d.size,
             modified: x.modified,
-            icon: (media === 'video' ? 'video' : media ? 'image' : 'file') as IconName,
+            kind: kindOf(name),
             folder: shortFolder(x.path),
-            media,
             copy: i === 0 ? 'Oldest copy' : `Copy ${i + 1} of ${d.copies.length}`,
           };
         })
@@ -242,10 +192,10 @@ function FileBrowser() {
     }
     const list: Entry[] =
       cat === 'empty'
-        ? scan.emptyDirs.map((d: EmptyDir) => ({ path: d.path, name: d.name, size: 0, modified: d.modified, icon: 'folder', folder: shortFolder(d.path) }))
+        ? scan.emptyDirs.map((d: EmptyDir) => ({ path: d.path, name: d.name, size: 0, modified: d.modified, kind: 'folder' as const, folder: shortFolder(d.path) }))
         : scan.files
             .filter((f) => inCategory(f, cat) && (cat !== 'chat' || ((!pile || f.chat === pile) && (!age || now - f.modified > age * DAY))))
-            .map((f) => ({ path: f.path, name: f.name, size: f.size, modified: f.modified, icon: KIND_ICON[f.kind], folder: shortFolder(f.path), media: f.kind === 'video' ? 'video' : f.kind === 'image' ? 'photo' : undefined }));
+            .map((f) => ({ path: f.path, name: f.name, size: f.size, modified: f.modified, kind: f.kind, folder: shortFolder(f.path) }));
     return sortBy(list, sort, (e) => e.size, (e) => e.modified);
   }, [scan, cat, sort, pile, age, now]);
 
@@ -271,16 +221,7 @@ function FileBrowser() {
   );
 
   const view = useCallback(
-    (path: string) => {
-      const media = latest.current.entries.filter((e) => e.media);
-      const paths = new Map(media.map((e) => [asItem(e).id, e.path]));
-      openViewer({
-        items: media.map(asItem),
-        index: media.findIndex((e) => e.path === path),
-        mode: 'view',
-        pick: { isOn: (id) => latest.current.selected.has(paths.get(id)!), toggle: (id) => toggle(paths.get(id)!) },
-      });
-    },
+    (e: Entry) => openEntry(e, latest.current.entries, { isOn: (p) => latest.current.selected.has(p), toggle }),
     [toggle]
   );
 
@@ -333,8 +274,8 @@ function FileBrowser() {
   const extrasSelected = cat === 'duplicates' ? visibleSelected.length > 0 : allSelected;
 
   const renderItem = useCallback(
-    ({ item }: { item: Entry }) => <FileRow entry={item} selected={selected.has(item.path)} onToggle={toggle} onView={view} c={c} />,
-    [selected, toggle, view, c]
+    ({ item }: { item: Entry }) => <FileRow entry={item} selected={selected.has(item.path)} onToggle={toggle} onOpen={view} />,
+    [selected, toggle, view]
   );
 
   const getItemLayout = useCallback(
@@ -442,7 +383,7 @@ function FileBrowser() {
           {cat !== 'empty' && cat !== 'duplicates' ? <SortBar value={sort} onChange={setSort} /> : null}
           <Row style={{ justifyContent: 'space-between' }}>
             <T variant="caption" color={c.muted} style={{ flex: 1 }}>
-              {meta.hint}
+              {meta.hint} Tap to open, tick to select.
             </T>
             {entries.length ? (
               <Pressable
@@ -472,77 +413,6 @@ function FileBrowser() {
         removeClippedSubviews
       />
     </Screen>
-  );
-}
-
-function FileRow({
-  entry,
-  selected,
-  onToggle,
-  onView,
-  c,
-}: {
-  entry: Entry;
-  selected: boolean;
-  onToggle: (p: string) => void;
-  onView: (p: string) => void;
-  c: Palette;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="checkbox"
-      accessibilityState={{ checked: selected }}
-      accessibilityLabel={`${entry.name}${entry.size ? `, ${formatBytes(entry.size)}` : ''}, in ${entry.folder}`}
-      onPress={() => onToggle(entry.path)}
-      style={({ pressed }) => ({
-        height: ROW,
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 12,
-        borderBottomWidth: 1,
-        borderBottomColor: c.border,
-        opacity: pressed ? 0.8 : 1,
-      })}
-    >
-      <View
-        style={{
-          width: 22,
-          height: 22,
-          borderRadius: 11,
-          borderWidth: selected ? 0 : 1.5,
-          borderColor: c.borderStrong,
-          backgroundColor: selected ? c.del : 'transparent',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        {selected ? <Icon name="check" size={13} color="#fff" strokeWidth={3} /> : null}
-      </View>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={entry.media === 'video' ? `Play ${entry.name}` : `View ${entry.name}`}
-        disabled={!entry.media}
-        onPress={() => onView(entry.path)}
-        hitSlop={6}
-        style={{ width: 40, height: 40, borderRadius: 10, backgroundColor: entry.media ? c.accentSoft : c.surfaceAlt, alignItems: 'center', justifyContent: 'center' }}
-      >
-        <Icon name={entry.media === 'video' ? 'play' : entry.icon} size={18} color={entry.media ? c.accentText : c.textSec} />
-      </Pressable>
-      <View style={{ flex: 1 }}>
-        <T variant="small" style={{ fontWeight: '600' }} numberOfLines={1}>
-          {entry.name}
-        </T>
-        <T variant="caption" color={c.muted} numberOfLines={1}>
-          {entry.copy ? `${entry.copy} · ` : ''}
-          {entry.folder} · {formatDate(entry.modified)}
-        </T>
-      </View>
-      {entry.size ? (
-        <T variant="small" style={{ fontWeight: '700' }}>
-          {formatBytes(entry.size)}
-        </T>
-      ) : null}
-    </Pressable>
   );
 }
 

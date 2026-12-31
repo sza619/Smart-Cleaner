@@ -192,6 +192,7 @@ export default function Compress() {
             source={{ uri: preview?.uri ?? selected.id }}
             style={{ width: '100%', height: '100%' }}
             contentFit="contain"
+            cachePolicy="memory"
             transition={150}
             accessibilityIgnoresInvertColors
           />

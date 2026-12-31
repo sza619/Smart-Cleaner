@@ -6,17 +6,17 @@ const DAY = 86400000;
 export type SafeItems = {
   emptyDirs: string[];
   /** Installers whose app is already installed. */
-  installers: { path: string; size: number }[];
+  installers: { path: string; size: number; modified: number }[];
   /** Thumbnail caches. */
-  thumbnails: { path: string; bytes: number }[];
+  thumbnails: { path: string; bytes: number; modified: number }[];
   bytes: number;
   count: number;
 };
 
 export function safeItems(scan: SavedFileScan | null): SafeItems {
   const emptyDirs = (scan?.emptyDirs ?? []).map((d) => d.path);
-  const installers = (scan?.files ?? []).filter((f) => f.kind === 'apk' && f.installed).map((f) => ({ path: f.path, size: f.size }));
-  const thumbnails = (scan?.junk ?? []).filter((j) => j.type === 'thumbnails').map((j) => ({ path: j.path, bytes: j.bytes }));
+  const installers = (scan?.files ?? []).filter((f) => f.kind === 'apk' && f.installed).map((f) => ({ path: f.path, size: f.size, modified: f.modified }));
+  const thumbnails = (scan?.junk ?? []).filter((j) => j.type === 'thumbnails').map((j) => ({ path: j.path, bytes: j.bytes, modified: j.modified }));
   return {
     emptyDirs,
     installers,

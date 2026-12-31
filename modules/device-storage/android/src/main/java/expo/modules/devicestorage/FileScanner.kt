@@ -128,6 +128,25 @@ internal class FileScanner(private val context: Context, private val onProgress:
     report("done", force = true)
   }
 
+  /** For the "finished" notification: how much there is to review, and where most of it is. */
+  fun summary(): BackgroundWork.Finished {
+    val all = entries.values
+    val total = all.sumOf { it.size }
+    if (total == 0L) return BackgroundWork.Finished("Files checked: nothing to clean", "No large files, old installers or chat media found.", "files")
+    val piles = listOf(
+      "WhatsApp and Telegram" to all.filter { it.chat != null }.sumOf { it.size },
+      "Duplicates" to duplicates.sumOf { (size, copies) -> size * (copies.size - 1) },
+      "Downloads" to all.filter { it.downloads }.sumOf { it.size },
+      "Installers" to all.filter { it.kind == "apk" }.sumOf { it.size },
+      "Large files" to all.filter { it.size >= LARGE_BYTES }.sumOf { it.size },
+    ).filter { it.second > 0 }.sortedByDescending { it.second }.take(3)
+    return BackgroundWork.Finished(
+      "Files checked: ${BackgroundWork.formatBytes(total)} to review",
+      piles.joinToString(" · ") { (name, bytes) -> "$name ${BackgroundWork.formatBytes(bytes)}" }.ifEmpty { "Documents and audio" },
+      "cleanup",
+    )
+  }
+
   private fun isSkipped(path: String): Boolean {
     for (s in skip) if (path == s || path.startsWith("$s/")) return true
     return false

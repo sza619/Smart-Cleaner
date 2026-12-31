@@ -51,6 +51,8 @@ internal data class CompressProgress(
   val setsDone: Int,
   val sets: Int,
   val saved: Long,
+  /** Copies saved so far; the rest of `done` was skipped or failed. */
+  val compressed: Int,
   val current: String?,
   val currentSet: String?,
   val currentVideo: Boolean,
@@ -125,7 +127,7 @@ internal class Compressor(
       if (item != null) before.remove(item.set)
       onProgress(
         CompressProgress(
-          i, total, before.size, sets, state.saved, item?.id, item?.set, item?.video == true, percent,
+          i, total, before.size, sets, state.saved, state.compressed, item?.id, item?.set, item?.video == true, percent,
           state.startedAt, runDone, runStartedAt,
         )
       )
@@ -169,7 +171,10 @@ internal class Compressor(
         }
       }
       when (result.optString("status")) {
-        "ok" -> state = state.copy(saved = state.saved + maxOf(0L, result.optLong("before") - result.optLong("after")))
+        "ok" -> state = state.copy(
+          saved = state.saved + maxOf(0L, result.optLong("before") - result.optLong("after")),
+          compressed = state.compressed + 1,
+        )
         "skipped" -> skipped++
         else -> {
           failures++

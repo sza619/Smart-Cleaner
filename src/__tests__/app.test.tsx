@@ -150,6 +150,7 @@ describe('app smoke test', () => {
       ['/cleanup', /Smart Cleanup/],
       ['/history', /Cleanup history/],
       ['/report', /No report yet/],
+      ['/contents', /Nothing inside/],
       ['/settings', /Weekly reminder|Empty old trash/],
       ['/trash', /Trash/],
       ['/apps', /Apps/],

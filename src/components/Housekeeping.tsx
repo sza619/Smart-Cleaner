@@ -1,3 +1,4 @@
+import { Image } from 'expo-image';
 import { useEffect, useRef } from 'react';
 
 import { DeviceStorage } from '@/lib/deviceStorage';
@@ -19,6 +20,11 @@ export function Housekeeping() {
       // Reminders are a nicety; the app works without.
     }
   }, [reminders]);
+
+  // Photos are only cached in memory; this frees what earlier versions left on disk.
+  useEffect(() => {
+    Image.clearDiskCache().catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     if (done.current || library.status !== 'ready' || !library.items.length) return;

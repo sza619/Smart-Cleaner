@@ -53,6 +53,12 @@ export type EmptyDir = { path: string; name: string; modified: number };
 
 export type FileScan = { files: FileEntry[]; emptyDirs: EmptyDir[]; totalFiles: number; totalBytes: number; junk?: JunkDir[]; duplicates?: DuplicateFiles[] };
 
+/** A file in a folder, or in a ZIP (then `path` is its path inside the ZIP). */
+export type InsideEntry = { path: string; name: string; size: number; modified: number; zipped: boolean };
+
+/** `installed` is the version already on the phone, if any. */
+export type ApkInfo = { label: string; version: string | null; installed: string | null };
+
 export type DeleteResult = { deleted: number; bytes: number; failed: string[] };
 
 /** A saved file scan. `complete` is false while only the quick index pass has finished. */
@@ -136,6 +142,9 @@ type Native = {
   cancelFileScan(): void;
   getFileScanStatus(): FileScanStatus;
   readFileScan(): Promise<string | null>;
+  openFile(path: string): boolean;
+  listInside(path: string): Promise<string>;
+  apkInfo(path: string): Promise<ApkInfo | null>;
   deleteFiles(paths: string[]): Promise<DeleteResult>;
   startCompression(itemsJson: string): boolean;
   cancelCompression(): void;
@@ -174,6 +183,12 @@ export const DeviceStorage = {
   openAppInfo: (pkg: string) => native?.openAppInfo(pkg) ?? false,
   hasAllFilesAccess: () => native?.hasAllFilesAccess() ?? false,
   requestAllFilesAccess: () => native?.requestAllFilesAccess() ?? false,
+  /** Opens a file in another app; false when it's gone or no app can show it. */
+  openFile: (path: string) => native?.openFile(path) ?? false,
+  /** What's in a folder (subfolders included) or a ZIP. Lists up to 1,000 of `total`. */
+  listInside: async (path: string): Promise<{ total: number; entries: InsideEntry[] }> =>
+    native ? JSON.parse(await native.listInside(path)) : { total: 0, entries: [] },
+  apkInfo: async (path: string): Promise<ApkInfo | null> => (native ? native.apkInfo(path) : null),
   deleteFiles: async (paths: string[]): Promise<DeleteResult> =>
     native ? native.deleteFiles(paths) : { deleted: 0, bytes: 0, failed: paths },
   /** Removes thumbnail contents and leftover app folders (checked again natively). */

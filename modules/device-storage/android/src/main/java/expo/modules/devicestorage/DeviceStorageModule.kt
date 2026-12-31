@@ -92,6 +92,17 @@ class DeviceStorageModule : Module() {
       withContext(Dispatchers.IO) { deleteFiles(paths) }
     }
 
+    /** Opens a file in another app. False when it's gone or no app can show it. */
+    Function("openFile") { path: String -> FilePeek.viewIntent(context, path)?.let { launch(it) } ?: false }
+
+    AsyncFunction("listInside") Coroutine { path: String ->
+      withContext(Dispatchers.IO) { FilePeek.inside(path) }
+    }
+
+    AsyncFunction("apkInfo") Coroutine { path: String ->
+      withContext(Dispatchers.IO) { FilePeek.apkInfo(context, path) }
+    }
+
     // ---- Compression -------------------------------------------------------
 
     /**
@@ -198,6 +209,7 @@ class DeviceStorageModule : Module() {
 
     OnCreate {
       BackgroundWork.listeners.add(listener)
+      Thread { BackgroundWork.removeStaleTemp(context) }.start()
     }
 
     OnDestroy {

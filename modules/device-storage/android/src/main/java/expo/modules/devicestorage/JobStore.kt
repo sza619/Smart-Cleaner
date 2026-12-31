@@ -14,6 +14,8 @@ internal data class JobState(
   val attempts: Int = 0,
   /** Why the job is waiting ("storage", "time"), or null. */
   val paused: String? = null,
+  /** Copies saved so far. */
+  val compressed: Int = 0,
 )
 
 /**
@@ -82,6 +84,7 @@ internal object JobStore {
         o.optLong("startedAt"),
         o.optInt("attempts"),
         if (o.isNull("paused")) null else o.optString("paused"),
+        o.optInt("compressed"),
       )
     } catch (e: Exception) {
       JobState()
@@ -98,6 +101,7 @@ internal object JobStore {
           .put("saved", s.saved)
           .put("startedAt", s.startedAt)
           .put("attempts", s.attempts)
+          .put("compressed", s.compressed)
           .put("paused", s.paused ?: JSONObject.NULL)
           .toString()
       )

@@ -1,5 +1,6 @@
 package expo.modules.devicestorage
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -9,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -107,12 +109,7 @@ class WorkService : Service() {
       @Suppress("DEPRECATION")
       stopForeground(true)
     }
-    BackgroundWork.lastFinished?.let { text ->
-      BackgroundWork.lastFinished = null
-      try {
-        manager(this).notify(DONE_ID, buildDone(this, text))
-      } catch (ignored: Exception) {}
-    }
+    showDone(this)
     if (!BackgroundWork.compressRunning) showPaused(this)
     stopSelf()
   }
@@ -126,6 +123,7 @@ class WorkService : Service() {
     private const val ACTION_RESUME = "expo.modules.devicestorage.RESUME"
     private const val ACTION_STOP = "expo.modules.devicestorage.PAUSE"
     private const val UPDATE_MS = 700L
+    private const val ACCENT = 0xFF6A4DF0.toInt()
 
     @Volatile private var instance: WorkService? = null
 
@@ -152,15 +150,19 @@ class WorkService : Service() {
         s.handler.post { s.update() }
       } else if (!BackgroundWork.anyRunning) {
         // No service (it couldn't start): still tell the user the job finished.
-        BackgroundWork.lastFinished?.let { text ->
-          BackgroundWork.lastFinished = null
-          ensureChannels(context)
-          try {
-            manager(context).notify(DONE_ID, buildDone(context, text))
-          } catch (ignored: Exception) {}
-        }
+        showDone(context)
         showPaused(context)
       }
+    }
+
+    /** The result, unless the app is on screen: it's already showing it there. */
+    private fun showDone(context: Context) {
+      val f = BackgroundWork.lastFinished ?: return
+      BackgroundWork.lastFinished = null
+      val me = ActivityManager.RunningAppProcessInfo()
+      ActivityManager.getMyMemoryState(me)
+      if (me.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) return
+      notifyInfo(context, DONE_ID, f.title, f.text, R.drawable.ic_notify_done, f.screen)
     }
 
     /** "Paused" with a Resume button, when a saved job is waiting. */
@@ -168,27 +170,20 @@ class WorkService : Service() {
       val why = BackgroundWork.waitingReason(context) ?: return
       val state = JobStore.state(context)
       val text = when (why) {
-        "storage" -> "Your phone is almost full. Empty the app's trash, then resume."
+        "storage" -> "Your phone is almost full. Tap to empty the app's trash, then resume."
         "time" -> "Android limits long background work. Tap Resume to carry on."
-        "user" -> "Everything done so far is saved."
+        "user" -> "What's done so far is saved. Resume whenever you like."
         else -> "It stopped early. Tap Resume to carry on where it left off."
       }
-      ensureChannels(context)
-      val b = builder(context, CHANNEL_DONE)
-        .setSmallIcon(icon(context))
-        .setContentTitle("Compression paused after ${state.cursor}")
-        .setContentText(text)
-        .setStyle(Notification.BigTextStyle().bigText(text))
-        .setOnlyAlertOnce(true)
-        .setAutoCancel(true)
-        .setContentIntent(openApp(context))
-        .addAction(action(context, "Resume", ACTION_RESUME, 1))
-      try {
-        manager(context).notify(PAUSED_ID, b.build())
-      } catch (ignored: Exception) {}
+      val saved = if (state.saved > 0) "${BackgroundWork.formatBytes(state.saved)} smaller so far. " else ""
+      notifyInfo(
+        context, PAUSED_ID, "Compression paused: ${state.cursor} of ${JobStore.items(context).size} done", saved + text,
+        R.drawable.ic_notify_pause, if (why == "storage") "trash" else "compressing",
+        action(context, "Resume", R.drawable.ic_notify_compress, ACTION_RESUME, 1),
+      )
     }
 
-    private fun action(context: Context, label: String, action: String, code: Int): Notification.Action {
+    private fun action(context: Context, label: String, icon: Int, action: String, code: Int): Notification.Action {
       val intent = Intent(context, WorkService::class.java).setAction(action)
       val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
       val pending = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -196,23 +191,21 @@ class WorkService : Service() {
       } else {
         PendingIntent.getService(context, code, intent, flags)
       }
-      return Notification.Action.Builder(Icon.createWithResource(context, icon(context)), label, pending).build()
+      return Notification.Action.Builder(Icon.createWithResource(context, icon), label, pending).build()
     }
 
-    /** Also used by the weekly reminder. */
-    fun notifyInfo(context: Context, id: Int, title: String, text: String) {
+    /** A one-off message that opens `screen` in the app. */
+    fun notifyInfo(context: Context, id: Int, title: String, text: String, icon: Int, screen: String, action: Notification.Action? = null) {
       ensureChannels(context)
+      val b = builder(context, CHANNEL_DONE, icon, screen)
+        .setContentTitle(title)
+        .setContentText(text)
+        .setStyle(Notification.BigTextStyle().bigText(text))
+        .setOnlyAlertOnce(true)
+        .setAutoCancel(true)
+      if (action != null) b.addAction(action)
       try {
-        manager(context).notify(
-          id,
-          builder(context, CHANNEL_DONE)
-            .setSmallIcon(icon(context))
-            .setContentTitle(title)
-            .setContentText(text)
-            .setAutoCancel(true)
-            .setContentIntent(openApp(context))
-            .build()
-        )
+        manager(context).notify(id, b.build())
       } catch (ignored: Exception) {
         // Notifications turned off.
       }
@@ -240,62 +233,61 @@ class WorkService : Service() {
       }
     }
 
-    private fun openApp(context: Context): PendingIntent? {
-      val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return null
-      launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-      return PendingIntent.getActivity(context, 0, launch, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    /** Opens one of the app's screens through its link scheme ("scheme" in app.json). */
+    private fun open(context: Context, screen: String): PendingIntent {
+      val intent = Intent(Intent.ACTION_VIEW, Uri.parse("keeportoss://$screen"))
+        .setPackage(context.packageName)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+      return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
-    private fun builder(context: Context, channel: String): Notification.Builder =
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(context, channel)
+    private fun builder(context: Context, channel: String, icon: Int, screen: String): Notification.Builder {
+      val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(context, channel)
       else {
         @Suppress("DEPRECATION")
         Notification.Builder(context)
       }
-
-    private fun icon(context: Context): Int {
-      val res = context.resources
-      val id = res.getIdentifier("notification_icon", "drawable", context.packageName)
-      return if (id != 0) id else android.R.drawable.stat_sys_download
+      return b.setSmallIcon(icon).setColor(ACCENT).setContentIntent(open(context, screen))
     }
 
     private fun buildProgress(context: Context): Notification {
-      val b = builder(context, CHANNEL_PROGRESS)
-        .setSmallIcon(icon(context))
-        .setOngoing(true)
-        .setOnlyAlertOnce(true)
-        .setContentIntent(openApp(context))
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
       val c = BackgroundWork.compress
       val f = BackgroundWork.fileScan
-      when {
+      val b = when {
         BackgroundWork.compressRunning && c != null -> {
           // Videos take minutes each, so progress inside the current one counts too.
           val steps = c.total * 100
           val at = minOf(steps, c.done * 100 + c.itemPercent)
-          val pct = if (steps > 0) (at.toLong() * 100 / steps).toInt() else 0
-          b.setContentTitle("Compressing · $pct%")
-            .setContentText("${c.done} of ${c.total} done · saved ${BackgroundWork.formatBytes(c.saved)}")
+          val now = if (c.currentVideo) "Video ${c.itemPercent}% done" else null
+          val saved = if (c.saved > 0) "${BackgroundWork.formatBytes(c.saved)} smaller so far" else null
+          val b = builder(context, CHANNEL_PROGRESS, R.drawable.ic_notify_compress, "compressing")
+            .setContentTitle("Compressing ${minOf(c.done + 1, c.total)} of ${c.total}")
+            .setContentText(listOfNotNull(saved, now).joinToString(" · ").ifEmpty { "Copies are saved next to the originals" })
             .setProgress(steps, at, steps == 0)
-            .addAction(action(context, "Pause", ACTION_STOP, 2))
+            .addAction(action(context, "Pause", R.drawable.ic_notify_pause, ACTION_STOP, 2))
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) b.setSubText(etaText(c.runStartedAt, c.done - c.runDone, c.total - c.done))
+          // File scans are often done in seconds: Android waits a little before showing those.
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+          b
         }
         BackgroundWork.fileScanRunning && f != null -> {
-          val indeterminate = f.phase == "index" || f.estimate <= 0
+          val counting = f.phase == "index" || f.estimate <= 0
           val pct = if (f.estimate > 0) minOf(99L, f.checked * 100 / f.estimate).toInt() else 0
-          b.setContentTitle(
-            when {
-              f.phase == "hash" -> "Looking for duplicate files · $pct%"
-              indeterminate -> "Reading your file index…"
-              else -> "Scanning files · $pct%"
-            }
-          )
-            .setContentText(if (f.phase == "hash") "${f.found} files to review" else "${f.checked} items checked · ${f.found} to review")
-            .setProgress(100, pct, indeterminate)
+          val found = BackgroundWork.plural(f.found, "file") + " worth a look"
+          builder(context, CHANNEL_PROGRESS, R.drawable.ic_notify_files, "files")
+            .setContentTitle(if (f.phase == "hash") "Comparing files to find duplicates" else "Checking your phone for clutter")
+            .setContentText(
+              when {
+                counting -> "Making a list of your files"
+                f.phase == "hash" -> "${f.checked} of ${f.estimate} compared · $found"
+                else -> "$pct% checked · $found"
+              }
+            )
+            .setProgress(100, pct, counting)
         }
-        else -> b.setContentTitle("Finishing up…").setProgress(0, 0, true)
+        else -> builder(context, CHANNEL_PROGRESS, R.drawable.ic_notify_done, "").setContentTitle("Finishing up").setProgress(0, 0, true)
       }
-      return b.build()
+      return b.setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false).build()
     }
 
     private fun etaText(startedAt: Long, done: Int, remaining: Int): String? {
@@ -305,14 +297,5 @@ class WorkService : Service() {
       val min = left / 60000
       return if (min < 1) "Less than a minute left" else "About $min min left"
     }
-
-    private fun buildDone(context: Context, text: String): Notification =
-      builder(context, CHANNEL_DONE)
-        .setSmallIcon(icon(context))
-        .setContentTitle("Keep or Toss")
-        .setContentText(text)
-        .setAutoCancel(true)
-        .setContentIntent(openApp(context))
-        .build()
   }
 }

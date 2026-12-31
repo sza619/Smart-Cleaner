@@ -3,6 +3,7 @@ package expo.modules.devicestorage
 import android.content.Context
 import android.os.PowerManager
 import android.os.Process
+import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -20,8 +21,10 @@ internal object BackgroundWork {
   @Volatile var compressRunning = false
     private set
 
-  /** How the last finished job ended, for the completion notification. */
-  @Volatile var lastFinished: String? = null
+  /** What the "finished" notification says, and the app screen it opens. */
+  class Finished(val title: String, val text: String, val screen: String)
+
+  @Volatile var lastFinished: Finished? = null
 
   @Volatile private var pausedReason: String? = null
 
@@ -60,10 +63,9 @@ internal object BackgroundWork {
         fileScanRunning = false
         scanner = null
       }
-      val p = fileScan
       if (error != null) WorkLog.add(app, "File scan failed: $error")
       if (!anyRunning) letSleep()
-      if (error == null && !cancelled) lastFinished = "Files scanned · ${p?.found ?: 0} to review"
+      if (error == null && !cancelled) lastFinished = s.summary()
       emit("fileScan", fileScanMap() + mapOf("finished" to true, "cancelled" to cancelled, "error" to error))
       WorkService.refresh(app)
     }
@@ -150,7 +152,7 @@ internal object BackgroundWork {
     val now = System.currentTimeMillis()
     val first = items[state.cursor]
     compress = CompressProgress(
-      state.cursor, items.size, 0, items.mapTo(HashSet()) { it.set }.size, state.saved, first.id, first.set, first.video, 0,
+      state.cursor, items.size, 0, items.mapTo(HashSet()) { it.set }.size, state.saved, state.compressed, first.id, first.set, first.video, 0,
       if (state.startedAt > 0) state.startedAt else now, state.cursor, now,
     )
     keepAwake(app)
@@ -173,7 +175,17 @@ internal object BackgroundWork {
       }
       val p = compress
       if (end != JobEnd.PAUSED) {
-        lastFinished = "Compression ${if (end == JobEnd.CANCELLED) "stopped" else "done"} · saved ${formatBytes(p?.saved ?: 0)}"
+        val n = p?.compressed ?: 0
+        val left = (p?.done ?: 0) - n
+        lastFinished = if (n == 0) {
+          Finished("Nothing compressed", if (end == JobEnd.CANCELLED) "You stopped it before the first one was done." else "Everything was already small enough, or couldn't be read.", "compressing")
+        } else {
+          Finished(
+            "${if (end == JobEnd.CANCELLED) "Compression stopped" else "Compression done"}: ${formatBytes(p?.saved ?: 0)} smaller",
+            "${plural(n, "item")} compressed${if (left > 0) ", $left left as they were" else ""}. The originals are in the app's trash: empty it to get the space back.",
+            "trash",
+          )
+        }
       }
       if (!anyRunning) letSleep()
       emit("compress", compressMap() + mapOf("finished" to true, "cancelled" to (end == JobEnd.CANCELLED), "error" to error))
@@ -252,6 +264,15 @@ internal object BackgroundWork {
     } catch (ignored: Exception) {}
   }
 
+  /** Leftovers of jobs that were cut off (up to a whole video each). Recent files may be in use. */
+  fun removeStaleTemp(context: Context) {
+    if (compressRunning) return
+    val old = System.currentTimeMillis() - 60 * 60 * 1000L
+    val temp = context.cacheDir.listFiles().orEmpty().filter { it.name.startsWith("compress-") || it.name.startsWith("copy-") } +
+      File(context.cacheDir, "ImageManipulator").listFiles().orEmpty().toList()
+    for (f in temp) if (f.isFile && f.lastModified() < old) f.delete()
+  }
+
   // ---- Shared ----------------------------------------------------------------
 
   private fun emit(kind: String, body: Map<String, Any?>) {
@@ -273,6 +294,8 @@ internal object BackgroundWork {
     t.isDaemon = true
     t.start()
   }
+
+  fun plural(n: Int, one: String): String = "${String.format("%,d", n)} $one${if (n == 1) "" else "s"}"
 
   fun formatBytes(bytes: Long): String {
     val b = bytes.toDouble()

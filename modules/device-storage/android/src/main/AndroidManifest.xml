@@ -38,5 +38,15 @@
         android:name="expo.modules.devicestorage.ReminderJob"
         android:exported="false"
         android:permission="android.permission.BIND_JOB_SERVICE" />
+    <!-- Hands one file at a time, read-only, to the app the user opens it with. -->
+    <provider
+        android:name="expo.modules.devicestorage.OpenFileProvider"
+        android:authorities="${applicationId}.OpenFileProvider"
+        android:exported="false"
+        android:grantUriPermissions="true">
+      <meta-data
+          android:name="android.support.FILE_PROVIDER_PATHS"
+          android:resource="@xml/device_storage_open_paths" />
+    </provider>
   </application>
 </manifest>

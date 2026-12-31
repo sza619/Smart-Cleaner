@@ -22,6 +22,7 @@ import { useTheme } from '@/lib/theme';
 import type { LibItem, PhotoAction } from '@/lib/types';
 import { useEmptyTrash } from '@/lib/useEmptyTrash';
 import { useFolders } from '@/lib/useFolders';
+import { kindOf, openElsewhere } from '@/lib/preview';
 import { currentViewer } from '@/lib/viewer';
 
 const MAX_ZOOM = 6;
@@ -208,7 +209,7 @@ function ViewerPages({ session }: { session: NonNullable<ReturnType<typeof curre
           {details ? (
             <Animated.View entering={FadeInDown.duration(180)} exiting={FadeOutDown.duration(140)} style={styles.panel}>
               <Detail label="Name" value={item.filename || '—'} />
-              <Detail label="Taken" value={`${formatDate(item.created)}, ${new Date(item.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`} />
+              <Detail label={isFile ? 'Changed' : 'Taken'} value={`${formatDate(item.created)}, ${new Date(item.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`} />
               <Detail label="Size" value={formatBytes(isFile ? (item.bytes ?? 0) : sizeOf(item))} />
               {item.width > 0 ? <Detail label="Resolution" value={`${item.width} × ${item.height}`} /> : null}
               {item.kind === 'video' && item.duration > 0 ? <Detail label="Length" value={formatDuration(item.duration)} /> : null}
@@ -283,6 +284,7 @@ function ViewerPages({ session }: { session: NonNullable<ReturnType<typeof curre
                   onPress={() => empty.run(1, sizeOf(item), [item.id], () => drop(item))}
                 />
               ) : null}
+              {isFile ? <BarButton icon="share" label="Open with" onPress={() => openElsewhere(decodeURIComponent(item.id.slice('file://'.length)))} /> : null}
               {DeviceStorage.canShare && !isFile ? (
                 <BarButton icon="share" label="Share" onPress={() => DeviceStorage.shareMedia([item.id], item.kind === 'video' ? 'video/*' : 'image/*')} />
               ) : null}
@@ -471,18 +473,31 @@ const VideoPage = memo(function VideoPage({
 }) {
   return (
     <View style={{ flex: 1 }}>
-      <Image source={{ uri: item.id }} style={StyleSheet.absoluteFill} contentFit="contain" cachePolicy="memory" accessibilityIgnoresInvertColors />
+      {isAudio(item) ? (
+        <View style={[styles.center, { bottom: '45%' }]}>
+          <Icon name="music" size={56} color="#fff" />
+          <T variant="bodyStrong" color="#fff" style={{ textAlign: 'center' }} numberOfLines={3}>
+            {item.filename}
+          </T>
+        </View>
+      ) : (
+        <Image source={{ uri: item.id }} style={StyleSheet.absoluteFill} contentFit="contain" cachePolicy="memory" accessibilityIgnoresInvertColors />
+      )}
       {active ? <ActiveVideo item={item} chrome={chrome} onTap={onTap} bottom={bottom} /> : null}
     </View>
   );
 });
 
+/** Audio files play through the same page as videos. */
+const isAudio = (item: LibItem) => kindOf(item.filename) === 'audio';
+
 function ActiveVideo({ item, chrome, onTap, bottom }: { item: LibItem; chrome: boolean; onTap: () => void; bottom: number }) {
   const { videoMuted } = useSettings();
   const { updateSettings } = useActions();
+  const audio = isAudio(item);
   const player = useVideoPlayer(item.id, (p) => {
-    p.loop = true;
-    p.muted = videoMuted;
+    p.loop = !audio;
+    p.muted = videoMuted && !audio;
     p.timeUpdateEventInterval = 0.25;
     p.play();
   });
@@ -500,7 +515,7 @@ function ActiveVideo({ item, chrome, onTap, bottom }: { item: LibItem; chrome: b
   const setMuted = (m: boolean) => {
     // eslint-disable-next-line react-hooks/immutability
     player.muted = m;
-    updateSettings({ videoMuted: m });
+    if (!audio) updateSettings({ videoMuted: m });
   };
   const seekTo = (seconds: number) => {
     // eslint-disable-next-line react-hooks/immutability
@@ -514,7 +529,7 @@ function ActiveVideo({ item, chrome, onTap, bottom }: { item: LibItem; chrome: b
       {status === 'error' ? (
         <View style={styles.center} pointerEvents="none">
           <T variant="small" color="#fff" style={{ textAlign: 'center' }}>
-            This video can&apos;t be played on this phone.
+            Can&apos;t play this here. Try &quot;Open with&quot; below.
           </T>
         </View>
       ) : chrome || !isPlaying ? (
@@ -522,7 +537,12 @@ function ActiveVideo({ item, chrome, onTap, bottom }: { item: LibItem; chrome: b
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={isPlaying ? 'Pause' : 'Play'}
-            onPress={() => (isPlaying ? player.pause() : player.play())}
+            onPress={() => {
+              if (isPlaying) player.pause();
+              // At the end of a recording, play starts it over.
+              else if (audio && player.currentTime >= player.duration - 0.3) player.replay();
+              else player.play();
+            }}
             style={styles.play}
           >
             <Icon name={isPlaying ? 'pause' : 'play'} size={32} color="#fff" filled={!isPlaying} strokeWidth={3} />

@@ -11,6 +11,7 @@ import { DeviceStorage, deviceStorageAvailable, type AppInfo } from '@/lib/devic
 import { formatEta } from '@/lib/eta';
 import { formatBytes, formatCount } from '@/lib/format';
 import { useInsights } from '@/lib/insights';
+import { fileEntry, openContents } from '@/lib/preview';
 import { useActions, useSettings } from '@/lib/store';
 import { useTheme } from '@/lib/theme';
 import { useFileScan, withoutFiles, type FileScanView } from '@/lib/useFileScan';
@@ -99,6 +100,13 @@ function Suggestions({ files, usage }: { files: FileScanView | null; usage: bool
     }
   };
 
+  const seeSafe = () =>
+    openContents('Safe to clean', [
+      ...safe.installers.map((f) => fileEntry(f.path, f.size, f.modified)),
+      ...safe.thumbnails.map((t) => fileEntry(t.path, t.bytes, t.modified, 'folder')),
+      ...safe.emptyDirs.map((p) => fileEntry(p, 0, 0, 'folder')),
+    ]);
+
   const cleanSafe = () => {
     const lines = [
       safe.installers.length ? `${some(safe.installers.length, 'installer')} of apps you already have` : '',
@@ -107,6 +115,7 @@ function Suggestions({ files, usage }: { files: FileScanView | null; usage: bool
     ].filter(Boolean);
     Alert.alert('Clean all safe items?', `${lines.join('\n')}\n\nThis can't be undone.`, [
       { text: 'Cancel', style: 'cancel' },
+      { text: 'See them', onPress: seeSafe },
       {
         text: 'Clean',
         style: 'destructive',
@@ -122,6 +131,7 @@ function Suggestions({ files, usage }: { files: FileScanView | null; usage: bool
       `These apps are no longer installed, but their folders may still hold photos or files you want:\n\n${names.join('\n')}${leftovers.length > 5 ? `\nand ${leftovers.length - 5} more` : ''}\n\nThis can't be undone.`,
       [
         { text: 'Cancel', style: 'cancel' },
+        { text: 'See them', onPress: () => openContents('Left by removed apps', leftovers.map((l) => fileEntry(l.path, l.bytes, l.modified, 'folder'))) },
         { text: 'Delete', style: 'destructive', onPress: () => remove([], leftovers.map((l) => l.path)) },
       ]
     );
@@ -185,6 +195,7 @@ function Suggestions({ files, usage }: { files: FileScanView | null; usage: bool
             <T variant="bodyStrong">{safe.bytes ? formatBytes(safe.bytes) : some(safe.count, 'item')}</T>
           </Row>
           <Button label="Clean all safe items" icon="check" kind="keep" small loading={cleaning} onPress={cleanSafe} />
+          <Button label="See what's included" kind="ghost" small onPress={seeSafe} />
         </Card>
       ) : null}
 
